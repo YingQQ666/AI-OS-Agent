@@ -1,0 +1,6 @@
+PySide6>=6.6.0
+qasync>=0.25.0
+requests>=2.31.0
+websockets>=12.0
+PyJWT>=2.8.0
+speechrecognition>=3.10.0

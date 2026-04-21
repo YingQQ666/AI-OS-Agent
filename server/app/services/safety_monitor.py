@@ -1,0 +1,122 @@
+import re
+from typing import Tuple, Optional
+from app.models.risk_event import RiskEvent
+
+
+class SafetyMonitor:
+    """Security risk detection and prevention service"""
+
+    # High risk patterns
+    HIGH_RISK_PATTERNS = [
+        (r"rm\s+-rf\s+/", "critical", "Recursive delete of root directory"),
+        (r"rm\s+-rf\s+/\*", "critical", "Recursive delete from root"),
+        (r"chmod\s+777\s+/\s", "critical", "777 permissions on root"),
+        (r"chmod\s+-R\s+777\s+/", "critical", "Recursive 777 permissions on root"),
+        (r"dd\s+if=.*of=/dev/", "critical", "Direct disk write to device"),
+        (r">\s*/etc/passwd", "critical", "Overwriting passwd file"),
+        (r"userdel\s+root", "critical", "Attempting to delete root user"),
+        (r"rm\s+-rf\s+/boot", "critical", "Deleting boot directory"),
+        (r"mkfs\s+", "critical", "Formatting disk"),
+        (r":\(\)\{\s*:\|:\s*\}", "critical", "Fork bomb detected"),
+    ]
+
+    # Medium risk patterns
+    MEDIUM_RISK_PATTERNS = [
+        (r"rm\s+-rf\s+/[a-zA-Z]+", "high", "Recursive delete of system directory"),
+        (r"chmod\s+777\s+", "high", "World-writable permissions"),
+        (r"chmod\s+-\s+R\s+777", "high", "Recursive world-writable permissions"),
+        (r"userdel\s+", "high", "Deleting system user"),
+        (r"useradd\s+", "medium", "Creating new user"),
+        (r"passwd\s+root", "high", "Changing root password"),
+        (r"iptables\s+-F", "medium", "Flushing iptables rules"),
+        (r"ufw\s+disable", "medium", "Disabling firewall"),
+        (r"service\s+\w+\s+stop", "medium", "Stopping system service"),
+        (r"systemctl\s+stop", "medium", "Stopping system service"),
+        (r"kill\s+-9\s+1", "critical", "Killing init process"),
+        (r"reboot", "critical", "System reboot command"),
+        (r"shutdown", "critical", "System shutdown command"),
+        (r"init\s+0", "critical", "Shutting down system"),
+        (r"wget\s+[^\s]+\s+&&\s+bash", "high", "Download and execute script"),
+        (r"curl\s+[^\s]+\s+&&\s+bash", "high", "Download and execute script"),
+    ]
+
+    # Low risk but monitored
+    LOW_RISK_PATTERNS = [
+        (r"rm\s+", "low", "File deletion"),
+        (r"chmod\s+", "low", "Permission change"),
+        (r"chown\s+", "low", "Ownership change"),
+        (r"useradd\s+", "medium", "User creation"),
+    ]
+
+    ALL_PATTERNS = HIGH_RISK_PATTERNS + MEDIUM_RISK_PATTERNS + LOW_RISK_PATTERNS
+
+    @classmethod
+    def analyze_command(cls, command: str) -> Tuple[str, str, bool]:
+        """
+        Analyze a command for risk.
+        Returns: (risk_level, description, requires_confirmation)
+        """
+        command = command.strip()
+
+        for pattern, risk_level, description in cls.ALL_PATTERNS:
+            if re.search(pattern, command, re.IGNORECASE):
+                requires_confirmation = risk_level in ("high", "critical")
+                return risk_level, description, requires_confirmation
+
+        return "low", "Standard command", False
+
+    @classmethod
+    async def log_risk_event(
+        cls,
+        db,
+        event_type: str,
+        risk_level: str,
+        description: str,
+        command_pattern: str = None,
+        user_id: int = None,
+        session_id: int = None,
+        action_taken: str = "logged"
+    ) -> RiskEvent:
+        """Log a risk event to the database"""
+        event = RiskEvent(
+            event_type=event_type,
+            risk_level=risk_level,
+            description=description,
+            command_pattern=command_pattern,
+            user_id=user_id,
+            session_id=session_id,
+            action_taken=action_taken
+        )
+        db.add(event)
+        await db.commit()
+        await db.refresh(event)
+        return event
+
+    @classmethod
+    def get_risk_level_number(cls, risk_level: str) -> int:
+        """Convert risk level to number for comparison"""
+        levels = {"low": 1, "medium": 2, "high": 3, "critical": 4}
+        return levels.get(risk_level, 0)
+
+    @classmethod
+    def is_blocked(cls, risk_level: str) -> bool:
+        """Check if a risk level should be blocked outright"""
+        return risk_level == "critical"
+
+    @classmethod
+    def explain_decision(
+        cls,
+        risk_level: str,
+        description: str,
+        blocked: bool,
+        requires_confirmation: bool
+    ) -> str:
+        """Generate a user-friendly explanation for risk decision."""
+        if blocked:
+            return f"安全策略已阻止该操作。风险等级: {risk_level}。原因: {description}。"
+        if requires_confirmation:
+            return f"该操作风险等级为 {risk_level}。原因: {description}。请确认后再执行。"
+        return f"风险评估通过。风险等级: {risk_level}。说明: {description}。"
+
+
+safety_monitor = SafetyMonitor()

@@ -1,0 +1,493 @@
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
+from typing import Optional, Dict, Any
+import json
+from sqlalchemy.ext.asyncio import AsyncSession
+from app.models.user import User
+from app.models.command import Command
+from app.models.database import get_db
+from app.routers.auth import get_current_user
+from app.services.executor import command_executor
+from app.services.safety_monitor import safety_monitor
+from app.services.ai_client import ai_client
+from app.services.task_orchestrator import task_orchestrator
+
+router = APIRouter(prefix="/api", tags=["System API"])
+
+
+class ExecuteRequest(BaseModel):
+    command: str
+    confirmed: bool = False
+
+
+class CommandResponse(BaseModel):
+    success: bool
+    message: str
+    data: Optional[Any] = None
+    risk_level: Optional[str] = None
+    requires_confirmation: bool = False
+
+
+class TaskRequest(BaseModel):
+    task: str
+
+
+class TaskExecuteRequest(BaseModel):
+    confirmed: bool = False
+    step_confirmations: Dict[int, bool] = Field(default_factory=dict)
+
+
+async def _persist_command(
+    db: AsyncSession,
+    user_id: int,
+    natural_language: str,
+    command_text: str,
+    risk_level: str,
+    execution_status: str,
+    execution_result: Optional[str],
+    risk_approved: int
+) -> None:
+    command_record = Command(
+        user_id=user_id,
+        command_text=command_text,
+        natural_language=natural_language,
+        risk_level=risk_level,
+        risk_approved=risk_approved,
+        execution_status=execution_status,
+        execution_result=execution_result
+    )
+    db.add(command_record)
+    await db.commit()
+
+
+async def _log_risk_if_needed(
+    db: AsyncSession,
+    user_id: int,
+    risk_level: str,
+    description: str,
+    command: str,
+    action_taken: str
+) -> None:
+    if safety_monitor.get_risk_level_number(risk_level) >= 2:
+        await safety_monitor.log_risk_event(
+            db=db,
+            event_type="command_risk_assessment",
+            risk_level=risk_level,
+            description=description,
+            command_pattern=command,
+            user_id=user_id,
+            action_taken=action_taken
+        )
+
+
+@router.get("/disk")
+async def get_disk_info(current_user: User = Depends(get_current_user)) -> Dict[str, Any]:
+    """Get disk usage information"""
+    result = command_executor.execute_disk_check()
+    return {
+        "success": result["success"],
+        "data": result.get("data", []),
+        "raw": result.get("raw", ""),
+        "message": "磁盘使用情况查询成功" if result["success"] else f"查询失败: {result.get('error')}"
+    }
+
+
+@router.post("/files")
+async def search_files(
+    path: str = "/home",
+    name_pattern: str = "*",
+    max_depth: int = 5,
+    current_user: User = Depends(get_current_user)
+) -> Dict[str, Any]:
+    """Search for files"""
+    result = command_executor.execute_file_search(path, name_pattern, max_depth)
+    return {
+        "success": result["success"],
+        "files": result.get("files", []),
+        "total": result.get("total", 0),
+        "message": f"找到 {result.get('total', 0)} 个文件" if result["success"] else f"搜索失败: {result.get('error')}"
+    }
+
+
+@router.get("/processes")
+async def get_processes(
+    extended: bool = False,
+    current_user: User = Depends(get_current_user)
+) -> Dict[str, Any]:
+    """Get process list"""
+    result = command_executor.execute_process_list(extended)
+    return {
+        "success": result["success"],
+        "processes": result.get("processes", []),
+        "total": result.get("total", 0),
+        "message": f"获取到 {result.get('total', 0)} 个进程" if result["success"] else f"查询失败: {result.get('error')}"
+    }
+
+
+@router.get("/ports")
+async def get_ports(
+    port: Optional[int] = None,
+    current_user: User = Depends(get_current_user)
+) -> Dict[str, Any]:
+    """Get port information"""
+    result = command_executor.execute_port_check(port)
+    return {
+        "success": result["success"],
+        "ports": result.get("ports", []),
+        "message": f"获取到 {len(result.get('ports', []))} 个端口" if result["success"] else f"查询失败: {result.get('error')}"
+    }
+
+
+@router.get("/users")
+async def get_users(current_user: User = Depends(get_current_user)) -> Dict[str, Any]:
+    """Get user list"""
+    result = command_executor.execute_user_list()
+    return {
+        "success": result["success"],
+        "users": result.get("users", []),
+        "total": result.get("total", 0),
+        "message": f"获取到 {result.get('total', 0)} 个用户" if result["success"] else f"查询失败: {result.get('error')}"
+    }
+
+
+@router.post("/users")
+async def create_user(
+    username: str,
+    password: Optional[str] = None,
+    confirmed: bool = False,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+) -> Dict[str, Any]:
+    """Create a new user"""
+    risk_level, description, requires_confirm = safety_monitor.analyze_command(f"useradd {username}")
+    blocked = safety_monitor.is_blocked(risk_level)
+    decision_text = safety_monitor.explain_decision(
+        risk_level=risk_level,
+        description=description,
+        blocked=blocked,
+        requires_confirmation=requires_confirm
+    )
+
+    if blocked:
+        await _log_risk_if_needed(db, current_user.id, risk_level, description, f"useradd {username}", "blocked")
+        return {
+            "success": False,
+            "message": decision_text,
+            "risk_level": risk_level,
+            "requires_confirmation": False
+        }
+
+    if requires_confirm and not confirmed:
+        await _log_risk_if_needed(db, current_user.id, risk_level, description, f"useradd {username}", "confirmation_required")
+        return {
+            "success": False,
+            "message": decision_text,
+            "risk_level": risk_level,
+            "requires_confirmation": True
+        }
+
+    result = command_executor.execute_user_add(username, password)
+    await _log_risk_if_needed(
+        db,
+        current_user.id,
+        risk_level,
+        description,
+        f"useradd {username}",
+        "executed" if result.get("success") else "failed"
+    )
+
+    return {
+        "success": result["success"],
+        "message": result.get("message", result.get("error", "未知错误")),
+        "risk_level": risk_level,
+        "requires_confirmation": False
+    }
+
+
+@router.delete("/users/{username}")
+async def delete_user(
+    username: str,
+    confirmed: bool = False,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+) -> Dict[str, Any]:
+    """Delete a user"""
+    risk_level, description, requires_confirm = safety_monitor.analyze_command(f"userdel {username}")
+    blocked = safety_monitor.is_blocked(risk_level)
+    decision_text = safety_monitor.explain_decision(
+        risk_level=risk_level,
+        description=description,
+        blocked=blocked,
+        requires_confirmation=requires_confirm
+    )
+
+    if blocked:
+        await _log_risk_if_needed(db, current_user.id, risk_level, description, f"userdel {username}", "blocked")
+        return {
+            "success": False,
+            "message": decision_text,
+            "risk_level": risk_level,
+            "requires_confirmation": False
+        }
+
+    if requires_confirm and not confirmed:
+        await _log_risk_if_needed(db, current_user.id, risk_level, description, f"userdel {username}", "confirmation_required")
+        return {
+            "success": False,
+            "message": decision_text,
+            "risk_level": risk_level,
+            "requires_confirmation": True
+        }
+
+    result = command_executor.execute_user_del(username)
+    await _log_risk_if_needed(
+        db,
+        current_user.id,
+        risk_level,
+        description,
+        f"userdel {username}",
+        "executed" if result.get("success") else "failed"
+    )
+
+    return {
+        "success": result["success"],
+        "message": result.get("message", result.get("error", "未知错误")),
+        "risk_level": risk_level,
+        "requires_confirmation": False
+    }
+
+
+@router.post("/execute", response_model=CommandResponse)
+async def execute_command(
+    request: ExecuteRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+) -> CommandResponse:
+    """Execute a system command with AI-powered natural language understanding"""
+    nl_command = request.command.strip()
+
+    # Check if input is a greeting
+    greeting_patterns = ['你好', 'hello', 'hi', '嗨', '嘿', '您好', '早上好', '晚上好', '晚安']
+    is_greeting = any(p in nl_command.lower() for p in greeting_patterns) and len(nl_command) < 10
+
+    # AI-first: let the LLM interpret the natural language instruction
+    ai_result = await ai_client.natural_language_to_command(nl_command)
+
+    command = None
+    if ai_result.get("success") and ai_result.get("command"):
+        command = ai_result["command"]
+    else:
+        # Fallback to rule-based only when AI is unavailable
+        rule_result = ai_client._rule_based_convert(nl_command)
+        if rule_result and rule_result.get("command"):
+            command = rule_result["command"]
+
+    if command is None:
+        if is_greeting:
+            return CommandResponse(
+                success=True,
+                message="你好！我是 Linux 智控终端 Agent。你可以输入自然语言命令来操作服务器，比如：\n- 查看当前目录文件\n- 查看磁盘使用情况\n- 查看进程列表\n- 查看系统信息\n\n有什么可以帮助你的吗？",
+                risk_level="low",
+                requires_confirmation=False
+            )
+        # Not a recognized command - use AI chat for general conversation
+        chat_result = await ai_client.chat(
+            session_id=f"user_{current_user.id}",
+            user_message=nl_command,
+            system_prompt="你是一个Linux系统管理员助手。用户在和你聊天，回答用户的问题。如果用户想执行系统操作，引导他们用自然语言描述想做的事情。"
+        )
+        if chat_result.get("success"):
+            return CommandResponse(
+                success=True,
+                message=chat_result.get("response", "有什么可以帮助你的吗？"),
+                risk_level="low",
+                requires_confirmation=False
+            )
+        return CommandResponse(
+            success=True,
+            message="我是 Linux 智控终端 Agent，可以通过自然语言帮你管理系统。你可以输入命令，比如：\n- 查看当前目录文件\n- 查看磁盘使用情况\n- 查看进程列表",
+            risk_level="low",
+            requires_confirmation=False
+        )
+
+    # Analyze risk
+    risk_level, description, requires_confirm = safety_monitor.analyze_command(command)
+    blocked = safety_monitor.is_blocked(risk_level)
+    decision_text = safety_monitor.explain_decision(
+        risk_level=risk_level,
+        description=description,
+        blocked=blocked,
+        requires_confirmation=requires_confirm
+    )
+
+    # Block critical commands
+    if blocked:
+        await _log_risk_if_needed(db, current_user.id, risk_level, description, command, "blocked")
+        await _persist_command(
+            db=db,
+            user_id=current_user.id,
+            natural_language=nl_command,
+            command_text=command,
+            risk_level=risk_level,
+            execution_status="blocked",
+            execution_result=decision_text,
+            risk_approved=-1
+        )
+        return CommandResponse(
+            success=False,
+            message=decision_text,
+            risk_level=risk_level,
+            requires_confirmation=False
+        )
+
+    # Require confirmation for high-risk commands
+    if requires_confirm and not request.confirmed:
+        await _log_risk_if_needed(db, current_user.id, risk_level, description, command, "confirmation_required")
+        await _persist_command(
+            db=db,
+            user_id=current_user.id,
+            natural_language=nl_command,
+            command_text=command,
+            risk_level=risk_level,
+            execution_status="pending",
+            execution_result=decision_text,
+            risk_approved=0
+        )
+        return CommandResponse(
+            success=False,
+            message=decision_text,
+            risk_level=risk_level,
+            requires_confirmation=True
+        )
+
+    # Execute command
+    success, output = command_executor.execute_raw_command(command)
+
+    # Get AI explanation
+    explanation = await ai_client.explain_result(
+        command,
+        output,
+        is_error=not success
+    )
+
+    await _log_risk_if_needed(
+        db,
+        current_user.id,
+        risk_level,
+        description,
+        command,
+        "executed" if success else "failed"
+    )
+    await _persist_command(
+        db=db,
+        user_id=current_user.id,
+        natural_language=nl_command,
+        command_text=command,
+        risk_level=risk_level,
+        execution_status="executed" if success else "failed",
+        execution_result=output,
+        risk_approved=1 if request.confirmed or not requires_confirm else 0
+    )
+
+    return CommandResponse(
+        success=success,
+        message=explanation,
+        data=output,
+        risk_level=risk_level,
+        requires_confirmation=False
+    )
+
+
+@router.post("/tasks/decompose")
+async def decompose_task(
+    request: TaskRequest,
+    current_user: User = Depends(get_current_user)
+) -> Dict[str, Any]:
+    """Decompose a natural language task into executable steps."""
+    result = await task_orchestrator.decompose_task(request.task)
+    return result
+
+
+@router.post("/tasks")
+async def create_task(
+    request: TaskRequest,
+    current_user: User = Depends(get_current_user)
+) -> Dict[str, Any]:
+    """Create a multi-step task from natural language description."""
+    decomposition = await task_orchestrator.decompose_task(request.task)
+    if not decomposition.get("success"):
+        raise HTTPException(status_code=400, detail=decomposition.get("error", "任务拆解失败"))
+
+    task = await task_orchestrator.create_task(
+        user_id=current_user.id,
+        task_description=request.task,
+        steps=decomposition.get("steps", [])
+    )
+
+    return {
+        "success": True,
+        "task_id": task.id,
+        "task_description": task.task_description,
+        "steps": decomposition.get("steps", []),
+        "status": task.status
+    }
+
+
+@router.post("/tasks/{task_id}/execute")
+async def execute_task(
+    task_id: int,
+    request: TaskExecuteRequest,
+    current_user: User = Depends(get_current_user)
+) -> Dict[str, Any]:
+    """Execute a previously created task."""
+    return await task_orchestrator.execute_task(
+        task_id=task_id,
+        user_id=current_user.id,
+        confirmed=request.confirmed,
+        step_confirmations=request.step_confirmations
+    )
+
+
+@router.get("/tasks/{task_id}")
+async def get_task(
+    task_id: int,
+    current_user: User = Depends(get_current_user)
+) -> Dict[str, Any]:
+    """Get task details."""
+    task = await task_orchestrator.get_task(task_id)
+    if not task:
+        raise HTTPException(status_code=404, detail="Task not found")
+
+    if task.user_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Unauthorized")
+
+    return {
+        "success": True,
+        "task": {
+            "id": task.id,
+            "description": task.task_description,
+            "steps": json.loads(task.steps),
+            "current_step": task.current_step,
+            "status": task.status,
+            "result": json.loads(task.result) if task.result else None,
+            "created_at": task.created_at.isoformat() if task.created_at else None,
+            "updated_at": task.updated_at.isoformat() if task.updated_at else None
+        }
+    }
+
+
+@router.get("/tasks/{task_id}/progress")
+async def get_task_progress(
+    task_id: int,
+    current_user: User = Depends(get_current_user)
+) -> Dict[str, Any]:
+    """Get task execution progress."""
+    task = await task_orchestrator.get_task(task_id)
+    if not task:
+        raise HTTPException(status_code=404, detail="Task not found")
+
+    if task.user_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Unauthorized")
+
+    progress = await task_orchestrator.get_task_progress(task_id)
+    return {"success": True, "progress": progress}

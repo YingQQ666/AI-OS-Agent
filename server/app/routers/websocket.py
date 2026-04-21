@@ -1,0 +1,361 @@
+from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+from typing import Dict, Optional
+import json
+import uuid
+from datetime import datetime
+from app.services.ai_client import ai_client
+from app.services.safety_monitor import safety_monitor
+from app.services.executor import command_executor
+from app.services.dialogue_manager import dialogue_manager
+from app.routers.auth import get_user_from_token
+from app.models.database import AsyncSessionLocal
+from app.models.command import Command
+
+router = APIRouter()
+
+
+class ConnectionManager:
+    """Manage WebSocket connections"""
+
+    def __init__(self):
+        self.active_connections: Dict[str, WebSocket] = {}
+        self.user_sessions: Dict[str, int] = {}  # websocket_id -> user_id
+
+    async def connect(self, websocket: WebSocket, session_id: str, user_id: int):
+        await websocket.accept()
+        self.active_connections[session_id] = websocket
+        self.user_sessions[session_id] = user_id
+
+    def disconnect(self, session_id: str):
+        if session_id in self.active_connections:
+            del self.active_connections[session_id]
+        if session_id in self.user_sessions:
+            del self.user_sessions[session_id]
+
+    async def send_message(self, session_id: str, message: dict):
+        if session_id in self.active_connections:
+            await self.active_connections[session_id].send_json(message)
+
+    async def broadcast(self, message: dict):
+        for connection in self.active_connections.values():
+            await connection.send_json(message)
+
+
+manager = ConnectionManager()
+
+
+async def _persist_ws_command(
+    user_id: int,
+    natural_language: str,
+    command_text: str,
+    risk_level: str,
+    execution_status: str,
+    execution_result: str,
+    risk_approved: int
+) -> None:
+    async with AsyncSessionLocal() as db:
+        record = Command(
+            user_id=user_id,
+            command_text=command_text,
+            natural_language=natural_language,
+            risk_level=risk_level,
+            execution_status=execution_status,
+            execution_result=execution_result,
+            risk_approved=risk_approved,
+        )
+        db.add(record)
+        await db.commit()
+
+
+@router.websocket("/ws/chat")
+async def websocket_chat(websocket: WebSocket, token: str = "", session_id: Optional[str] = None):
+    """
+    WebSocket endpoint for real-time chat.
+    Requires query parameter: token=<jwt>.
+    Optional query parameter: session_id=<client-session-id>.
+    """
+    if not token:
+        await websocket.close(code=1008, reason="Missing authentication token")
+        return
+
+    user = await get_user_from_token(token)
+    if not user or not user.is_active:
+        await websocket.close(code=1008, reason="Invalid authentication token")
+        return
+
+    ws_session_id = session_id or str(uuid.uuid4())
+    await manager.connect(websocket, ws_session_id, user.id)
+
+    try:
+        # Send welcome message
+        await manager.send_message(ws_session_id, {
+            "type": "system",
+            "content": "欢迎使用服务器Agent助手！您可以通过自然语言进行系统管理操作。",
+            "session_id": ws_session_id,
+            "timestamp": datetime.utcnow().isoformat()
+        })
+
+        # Load conversation history
+        history = await dialogue_manager.get_history(ws_session_id, limit=20)
+        if history:
+            await manager.send_message(ws_session_id, {
+                "type": "history",
+                "content": history,
+                "session_id": ws_session_id,
+                "timestamp": datetime.utcnow().isoformat()
+            })
+
+        while True:
+            # Receive message
+            data = await websocket.receive_text()
+            try:
+                message_data = json.loads(data)
+            except json.JSONDecodeError:
+                await manager.send_message(ws_session_id, {
+                    "type": "error",
+                    "content": "无效的JSON格式",
+                    "timestamp": datetime.utcnow().isoformat()
+                })
+                continue
+
+            msg_type = message_data.get("type", "chat")
+            content = message_data.get("content", "")
+
+            if msg_type == "chat":
+                await handle_chat_message(ws_session_id, user.id, content)
+            elif msg_type == "confirm":
+                await handle_confirmation(ws_session_id, user.id, message_data)
+            elif msg_type == "ping":
+                await manager.send_message(ws_session_id, {
+                    "type": "pong",
+                    "timestamp": datetime.utcnow().isoformat()
+                })
+            else:
+                await manager.send_message(ws_session_id, {
+                    "type": "error",
+                    "content": f"不支持的消息类型: {msg_type}",
+                    "timestamp": datetime.utcnow().isoformat()
+                })
+
+    except WebSocketDisconnect:
+        manager.disconnect(ws_session_id)
+
+
+async def handle_chat_message(session_id: str, user_id: int, content: str):
+    """Handle incoming chat message"""
+    # Add user message to history
+    await dialogue_manager.add_message(session_id, "user", content, user_id)
+
+    # Send typing indicator
+    await manager.send_message(session_id, {
+        "type": "typing",
+        "content": "正在处理...",
+        "timestamp": datetime.utcnow().isoformat()
+    })
+
+    # Try command conversion first, then fallback to general chat.
+    command = None
+    command_result = await ai_client.natural_language_to_command(content)
+    if command_result.get("success") and command_result.get("command"):
+        command = command_result["command"]
+    else:
+        # AI unavailable — try rule-based fallback
+        rule_result = ai_client._rule_based_convert(content)
+        if rule_result and rule_result.get("command"):
+            command = rule_result["command"]
+
+    if command:
+        await handle_command_request(session_id, user_id, content, command)
+        return
+
+    await handle_general_chat(session_id, user_id, content)
+
+
+async def handle_command_request(session_id: str, user_id: int, natural_language: str, command: str):
+    """Handle command execution request"""
+    risk_level, description, requires_confirm = safety_monitor.analyze_command(command)
+    blocked = safety_monitor.is_blocked(risk_level)
+    decision_text = safety_monitor.explain_decision(
+        risk_level=risk_level,
+        description=description,
+        blocked=blocked,
+        requires_confirmation=requires_confirm
+    )
+
+    if blocked:
+        await _persist_ws_command(
+            user_id=user_id,
+            natural_language=natural_language,
+            command_text=command,
+            risk_level=risk_level,
+            execution_status="blocked",
+            execution_result=decision_text,
+            risk_approved=-1,
+        )
+        await manager.send_message(session_id, {
+            "type": "command_blocked",
+            "content": decision_text,
+            "risk_level": risk_level,
+            "command": command,
+            "timestamp": datetime.utcnow().isoformat()
+        })
+        await dialogue_manager.add_message(session_id, "assistant", decision_text, user_id)
+        return
+
+    if requires_confirm:
+        await _persist_ws_command(
+            user_id=user_id,
+            natural_language=natural_language,
+            command_text=command,
+            risk_level=risk_level,
+            execution_status="pending",
+            execution_result=decision_text,
+            risk_approved=0,
+        )
+        await manager.send_message(session_id, {
+            "type": "command_confirmation",
+            "content": f"{decision_text}\n即将执行命令: {command}",
+            "risk_level": risk_level,
+            "command": command,
+            "requires_confirmation": True,
+            "timestamp": datetime.utcnow().isoformat()
+        })
+        return
+
+    # Execute command
+    success, output = command_executor.execute_raw_command(command)
+
+    # Get AI explanation
+    explanation = await ai_client.explain_result(
+        command,
+        output,
+        is_error=not success
+    )
+
+    await manager.send_message(session_id, {
+        "type": "command_result",
+        "success": success,
+        "command": command,
+        "output": output,
+        "explanation": explanation,
+        "risk_level": risk_level,
+        "timestamp": datetime.utcnow().isoformat()
+    })
+
+    await _persist_ws_command(
+        user_id=user_id,
+        natural_language=natural_language,
+        command_text=command,
+        risk_level=risk_level,
+        execution_status="executed" if success else "failed",
+        execution_result=output,
+        risk_approved=1,
+    )
+
+    # Add assistant response to history
+    await dialogue_manager.add_message(session_id, "assistant", explanation, user_id)
+
+
+async def handle_general_chat(session_id: str, user_id: int, content: str):
+    """Handle general chat with AI"""
+    context = await dialogue_manager.get_context_summary(session_id)
+
+    system_prompt = f"""你是一个Linux系统管理员助手。用户正在与你进行自然语言对话。
+当前用户正在进行系统管理操作，请提供帮助。
+
+最近对话上下文：
+{context}
+
+请用中文回答用户的问题。"""
+
+    result = await ai_client.chat(session_id, content, system_prompt)
+
+    if result.get("success"):
+        response = result["response"]
+    else:
+        response = f"AI服务暂时不可用: {result.get('error', '未知错误')}"
+
+    await manager.send_message(session_id, {
+        "type": "ai_response",
+        "content": response,
+        "timestamp": datetime.utcnow().isoformat()
+    })
+
+    # Add assistant response to history
+    await dialogue_manager.add_message(session_id, "assistant", response, user_id)
+
+
+async def handle_confirmation(session_id: str, user_id: int, data: dict):
+    """Handle command confirmation"""
+    command = data.get("command")
+    confirmed = data.get("confirmed", False)
+
+    if not command:
+        await manager.send_message(session_id, {
+            "type": "error",
+            "content": "缺少待确认命令",
+            "timestamp": datetime.utcnow().isoformat()
+        })
+        return
+
+    if not confirmed:
+        await manager.send_message(session_id, {
+            "type": "command_cancelled",
+            "content": "命令已取消",
+            "timestamp": datetime.utcnow().isoformat()
+        })
+        return
+
+    risk_level, description, _ = safety_monitor.analyze_command(command)
+    if safety_monitor.is_blocked(risk_level):
+        decision_text = safety_monitor.explain_decision(
+            risk_level=risk_level,
+            description=description,
+            blocked=True,
+            requires_confirmation=False
+        )
+        await _persist_ws_command(
+            user_id=user_id,
+            natural_language=command,
+            command_text=command,
+            risk_level=risk_level,
+            execution_status="blocked",
+            execution_result=decision_text,
+            risk_approved=-1,
+        )
+        await manager.send_message(session_id, {
+            "type": "command_blocked",
+            "content": decision_text,
+            "risk_level": risk_level,
+            "command": command,
+            "timestamp": datetime.utcnow().isoformat()
+        })
+        return
+
+    # Execute command
+    success, output = command_executor.execute_raw_command(command)
+
+    explanation = await ai_client.explain_result(command, output, is_error=not success)
+
+    await manager.send_message(session_id, {
+        "type": "command_result",
+        "success": success,
+        "command": command,
+        "output": output,
+        "explanation": explanation,
+        "risk_level": risk_level,
+        "timestamp": datetime.utcnow().isoformat()
+    })
+
+    await _persist_ws_command(
+        user_id=user_id,
+        natural_language=command,
+        command_text=command,
+        risk_level=risk_level,
+        execution_status="executed" if success else "failed",
+        execution_result=output,
+        risk_approved=1,
+    )
+
+    # Add to history
+    await dialogue_manager.add_message(session_id, "assistant", explanation, user_id)
