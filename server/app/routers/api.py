@@ -2,6 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from typing import Optional, Dict, Any
 import json
+import uuid
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.user import User
 from app.models.command import Command
@@ -270,130 +271,147 @@ async def execute_command(
     greeting_patterns = ['你好', 'hello', 'hi', '嗨', '嘿', '您好', '早上好', '晚上好', '晚安']
     is_greeting = any(p in nl_command.lower() for p in greeting_patterns) and len(nl_command) < 10
 
-    # AI-first: let the LLM interpret the natural language instruction
-    ai_result = await ai_client.natural_language_to_command(nl_command)
+    # AI-first: use tool-calling to interpret the natural language instruction
+    # Use a one-shot session id so each HTTP request is isolated and history
+    # from previous requests does not pollute the current intent.
+    http_session = f"http_{current_user.id}_{uuid.uuid4().hex[:8]}"
+    ai_result = await ai_client.process_with_tools(
+        session_id=http_session,
+        user_message=nl_command
+    )
 
-    command = None
-    if ai_result.get("success") and ai_result.get("command"):
-        command = ai_result["command"]
-    else:
-        # Fallback to rule-based only when AI is unavailable
-        rule_result = ai_client._rule_based_convert(nl_command)
-        if rule_result and rule_result.get("command"):
-            command = rule_result["command"]
-
-    if command is None:
-        if is_greeting:
-            return CommandResponse(
-                success=True,
-                message="你好！我是 Linux 智控终端 Agent。你可以输入自然语言命令来操作服务器，比如：\n- 查看当前目录文件\n- 查看磁盘使用情况\n- 查看进程列表\n- 查看系统信息\n\n有什么可以帮助你的吗？",
-                risk_level="low",
-                requires_confirmation=False
-            )
-        # Not a recognized command - use AI chat for general conversation
-        chat_result = await ai_client.chat(
-            session_id=f"user_{current_user.id}",
-            user_message=nl_command,
-            system_prompt="你是一个Linux系统管理员助手。用户在和你聊天，回答用户的问题。如果用户想执行系统操作，引导他们用自然语言描述想做的事情。"
-        )
-        if chat_result.get("success"):
-            return CommandResponse(
-                success=True,
-                message=chat_result.get("response", "有什么可以帮助你的吗？"),
-                risk_level="low",
-                requires_confirmation=False
-            )
+    if ai_result.get("type") == "error":
         return CommandResponse(
-            success=True,
-            message="我是 Linux 智控终端 Agent，可以通过自然语言帮你管理系统。你可以输入命令，比如：\n- 查看当前目录文件\n- 查看磁盘使用情况\n- 查看进程列表",
+            success=False,
+            message=f"AI 服务错误: {ai_result.get('error', '未知错误')}",
             risk_level="low",
             requires_confirmation=False
         )
 
-    # Analyze risk
-    risk_level, description, requires_confirm = safety_monitor.analyze_command(command)
-    blocked = safety_monitor.is_blocked(risk_level)
-    decision_text = safety_monitor.explain_decision(
-        risk_level=risk_level,
-        description=description,
-        blocked=blocked,
-        requires_confirmation=requires_confirm
-    )
+    if ai_result.get("type") == "chat":
+        # General conversation or greeting
+        return CommandResponse(
+            success=True,
+            message=ai_result.get("response", "有什么可以帮助你的吗？"),
+            risk_level="low",
+            requires_confirmation=False
+        )
 
-    # Block critical commands
-    if blocked:
-        await _log_risk_if_needed(db, current_user.id, risk_level, description, command, "blocked")
+    if ai_result.get("type") == "tool_calls":
+        tool_calls = ai_result.get("tool_calls", [])
+        if not tool_calls:
+            return CommandResponse(
+                success=False,
+                message="AI 没有返回有效的工具调用",
+                risk_level="low",
+                requires_confirmation=False
+            )
+
+        # Process the first tool call (single-step for now)
+        tc = tool_calls[0]
+        tool_name = tc.get("name", "")
+        params = tc.get("arguments", {})
+        command_display = f"{tool_name}({json.dumps(params, ensure_ascii=False)})"
+
+        # Risk analysis for structured tool call
+        risk_level, description, requires_confirm = safety_monitor.analyze_tool_call(tool_name, params)
+        blocked = safety_monitor.is_blocked(risk_level)
+        decision_text = safety_monitor.explain_decision(
+            risk_level=risk_level,
+            description=description,
+            blocked=blocked,
+            requires_confirmation=requires_confirm
+        )
+
+        if blocked:
+            await _log_risk_if_needed(db, current_user.id, risk_level, description, command_display, "blocked")
+            await _persist_command(
+                db=db,
+                user_id=current_user.id,
+                natural_language=nl_command,
+                command_text=command_display,
+                risk_level=risk_level,
+                execution_status="blocked",
+                execution_result=decision_text,
+                risk_approved=-1
+            )
+            return CommandResponse(
+                success=False,
+                message=decision_text,
+                risk_level=risk_level,
+                requires_confirmation=False
+            )
+
+        if requires_confirm and not request.confirmed:
+            await _log_risk_if_needed(db, current_user.id, risk_level, description, command_display, "confirmation_required")
+            await _persist_command(
+                db=db,
+                user_id=current_user.id,
+                natural_language=nl_command,
+                command_text=command_display,
+                risk_level=risk_level,
+                execution_status="pending",
+                execution_result=decision_text,
+                risk_approved=0
+            )
+            return CommandResponse(
+                success=False,
+                message=decision_text,
+                risk_level=risk_level,
+                requires_confirmation=True
+            )
+
+        # Execute tool
+        result = command_executor.dispatch_tool(tool_name, params)
+        success = result.get("success", False)
+        raw_output = result.get("raw") or result.get("message") or result.get("error") or result.get("files") or result.get("processes") or result.get("ports") or result.get("users") or result.get("data") or str(result)
+        if isinstance(raw_output, list):
+            if raw_output and isinstance(raw_output[0], dict):
+                output = "\n".join(json.dumps(item, ensure_ascii=False) for item in raw_output)
+            else:
+                output = "\n".join(str(item) for item in raw_output)
+        else:
+            output = str(raw_output)
+
+        # Get AI explanation
+        explanation = await ai_client.explain_result(
+            command_display,
+            output,
+            is_error=not success
+        )
+
+        await _log_risk_if_needed(
+            db,
+            current_user.id,
+            risk_level,
+            description,
+            command_display,
+            "executed" if success else "failed"
+        )
         await _persist_command(
             db=db,
             user_id=current_user.id,
             natural_language=nl_command,
-            command_text=command,
+            command_text=command_display,
             risk_level=risk_level,
-            execution_status="blocked",
-            execution_result=decision_text,
-            risk_approved=-1
+            execution_status="executed" if success else "failed",
+            execution_result=output,
+            risk_approved=1 if request.confirmed or not requires_confirm else 0
         )
+
         return CommandResponse(
-            success=False,
-            message=decision_text,
+            success=success,
+            message=explanation,
+            data=output,
             risk_level=risk_level,
             requires_confirmation=False
         )
 
-    # Require confirmation for high-risk commands
-    if requires_confirm and not request.confirmed:
-        await _log_risk_if_needed(db, current_user.id, risk_level, description, command, "confirmation_required")
-        await _persist_command(
-            db=db,
-            user_id=current_user.id,
-            natural_language=nl_command,
-            command_text=command,
-            risk_level=risk_level,
-            execution_status="pending",
-            execution_result=decision_text,
-            risk_approved=0
-        )
-        return CommandResponse(
-            success=False,
-            message=decision_text,
-            risk_level=risk_level,
-            requires_confirmation=True
-        )
-
-    # Execute command
-    success, output = command_executor.execute_raw_command(command)
-
-    # Get AI explanation
-    explanation = await ai_client.explain_result(
-        command,
-        output,
-        is_error=not success
-    )
-
-    await _log_risk_if_needed(
-        db,
-        current_user.id,
-        risk_level,
-        description,
-        command,
-        "executed" if success else "failed"
-    )
-    await _persist_command(
-        db=db,
-        user_id=current_user.id,
-        natural_language=nl_command,
-        command_text=command,
-        risk_level=risk_level,
-        execution_status="executed" if success else "failed",
-        execution_result=output,
-        risk_approved=1 if request.confirmed or not requires_confirm else 0
-    )
-
+    # Fallback for unexpected response type
     return CommandResponse(
-        success=success,
-        message=explanation,
-        data=output,
-        risk_level=risk_level,
+        success=False,
+        message="AI 返回了无法识别的响应类型",
+        risk_level="low",
         requires_confirmation=False
     )
 

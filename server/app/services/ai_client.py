@@ -1,5 +1,5 @@
 import json
-from typing import Dict, Optional, Any
+from typing import Dict, Optional, Any, List
 from app.config import settings
 
 try:
@@ -7,9 +7,154 @@ try:
 except ImportError:
     AsyncOpenAI = None
 
+TOOLS: List[Dict[str, Any]] = [
+    {
+        "type": "function",
+        "function": {
+            "name": "get_disk_usage",
+            "description": "获取磁盘使用情况，包括各分区的容量、已用空间、可用空间和挂载点",
+            "parameters": {
+                "type": "object",
+                "properties": {},
+                "required": []
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "search_files",
+            "description": "在指定路径下搜索文件或目录，支持按名称模式匹配",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "搜索的起始路径，例如 /home/ubuntu 或 /tmp"
+                    },
+                    "name_pattern": {
+                        "type": "string",
+                        "description": "文件名匹配模式，支持通配符，例如 '*.log' 或 'claude_home'"
+                    },
+                    "max_depth": {
+                        "type": "integer",
+                        "description": "最大搜索深度，默认 5",
+                        "default": 5
+                    }
+                },
+                "required": ["path", "name_pattern"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_processes",
+            "description": "列出当前运行的进程，包括 PID、用户、CPU/内存占用和命令",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "extended": {
+                        "type": "boolean",
+                        "description": "是否显示扩展信息（CPU、内存占用），默认 false",
+                        "default": False
+                    }
+                },
+                "required": []
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_ports",
+            "description": "查看网络端口监听状态，显示占用端口的进程信息",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "port": {
+                        "type": "integer",
+                        "description": "指定要查询的端口号（1-65535），不指定则列出所有端口"
+                    }
+                },
+                "required": []
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_users",
+            "description": "列出系统中的所有用户",
+            "parameters": {
+                "type": "object",
+                "properties": {},
+                "required": []
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "create_user",
+            "description": "创建一个新系统用户（中高风险操作，需要二次确认）",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "username": {
+                        "type": "string",
+                        "description": "要创建的用户名"
+                    },
+                    "password": {
+                        "type": "string",
+                        "description": "用户密码（可选）"
+                    }
+                },
+                "required": ["username"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "delete_user",
+            "description": "删除一个系统用户（高风险操作，需要二次确认）",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "username": {
+                        "type": "string",
+                        "description": "要删除的用户名"
+                    }
+                },
+                "required": ["username"]
+            }
+        }
+    }
+]
+
+SYSTEM_PROMPT_WITH_TOOLS = """你是一个Linux服务器智能管理助手。你可以调用系统工具来帮助用户完成管理任务。
+
+可用工具包括：
+- get_disk_usage: 查看磁盘使用情况
+- search_files: 搜索文件或目录
+- list_processes: 查看进程列表
+- list_ports: 查看端口占用
+- list_users: 查看系统用户
+- create_user: 创建用户（需要确认）
+- delete_user: 删除用户（需要确认）
+
+规则：
+1. 当用户有明确的系统管理意图时，请调用对应的工具
+2. 当用户只是聊天或提问时，直接回答，不要调用工具
+3. 对于文件搜索类请求，请尽可能给出准确的 path 和 name_pattern
+4. 对于路径中包含 ~ 的请求，请将其解析为 /home/ubuntu 或 /home/<用户名>
+5. 如果用户的请求涉及多个步骤，按顺序调用所需工具
+6. 如果用户请求不在工具能力范围内，请直接说明"该功能暂不支持"""
+
 
 class AIClient:
-    """Kimi (Moonshot) AI client for natural language processing"""
+    """Kimi (Moonshot) AI client with tool-calling support"""
 
     def __init__(self):
         self.api_key = settings.MOONSHOT_API_KEY
@@ -20,6 +165,73 @@ class AIClient:
         if AsyncOpenAI is None:
             raise RuntimeError("openai SDK not installed")
         return AsyncOpenAI(api_key=self.api_key, base_url=self.base_url)
+
+    async def process_with_tools(
+        self,
+        session_id: str,
+        user_message: str,
+        system_prompt: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """Process user message with tool-calling support.
+
+        Returns one of:
+        - {"type": "tool_calls", "tool_calls": [...]}
+        - {"type": "chat", "response": "..."}
+        - {"type": "error", "error": "..."}
+        """
+        if not self.api_key:
+            return {"type": "error", "error": "API key not configured"}
+
+        if session_id not in self.conversations:
+            self.conversations[session_id] = []
+
+        messages = []
+        sp = system_prompt or SYSTEM_PROMPT_WITH_TOOLS
+        messages.append({"role": "system", "content": sp})
+        messages.extend(self.conversations[session_id][-10:])
+        messages.append({"role": "user", "content": user_message})
+
+        try:
+            client = self._get_client()
+            completion = await client.chat.completions.create(
+                model="kimi-k2.6",
+                max_tokens=1024,
+                messages=messages,
+                tools=TOOLS,
+                tool_choice="auto"
+            )
+            msg = completion.choices[0].message
+
+            self.conversations[session_id].append(
+                {"role": "user", "content": user_message}
+            )
+
+            if msg.tool_calls:
+                tool_calls = []
+                for tc in msg.tool_calls:
+                    try:
+                        args = json.loads(tc.function.arguments)
+                    except json.JSONDecodeError:
+                        args = {}
+                    tool_calls.append({
+                        "id": tc.id,
+                        "name": tc.function.name,
+                        "arguments": args
+                    })
+                # Do NOT append the assistant message with tool_calls to history,
+                # because the OpenAI API requires every tool_call to be followed
+                # by a tool response message. We handle tool execution at the
+                # application layer and add the final explanation later.
+                return {"type": "tool_calls", "tool_calls": tool_calls}
+
+            response_text = msg.content or ""
+            self.conversations[session_id].append(
+                {"role": "assistant", "content": response_text}
+            )
+            return {"type": "chat", "response": response_text}
+
+        except Exception as e:
+            return {"type": "error", "error": str(e)}
 
     async def chat(
         self,

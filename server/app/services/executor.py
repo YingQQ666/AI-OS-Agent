@@ -53,6 +53,44 @@ class CommandExecutor:
         return bool(cls.USERNAME_PATTERN.fullmatch(username)) and username != "root"
 
     @classmethod
+    def dispatch_tool(cls, tool_name: str, params: Dict) -> Dict:
+        """Dispatch a tool call to the corresponding executor method."""
+        if tool_name == "get_disk_usage":
+            return {"tool_name": tool_name, **cls.execute_disk_check()}
+
+        if tool_name == "search_files":
+            path = params.get("path", "/home")
+            pattern = params.get("name_pattern", "*")
+            depth = params.get("max_depth", 5)
+            return {"tool_name": tool_name, **cls.execute_file_search(path, pattern, depth)}
+
+        if tool_name == "list_processes":
+            extended = params.get("extended", False)
+            return {"tool_name": tool_name, **cls.execute_process_list(extended)}
+
+        if tool_name == "list_ports":
+            port = params.get("port")
+            return {"tool_name": tool_name, **cls.execute_port_check(port)}
+
+        if tool_name == "list_users":
+            return {"tool_name": tool_name, **cls.execute_user_list()}
+
+        if tool_name == "create_user":
+            username = params.get("username", "")
+            password = params.get("password")
+            if not username:
+                return {"tool_name": tool_name, "success": False, "error": "缺少用户名"}
+            return {"tool_name": tool_name, **cls.execute_user_add(username, password)}
+
+        if tool_name == "delete_user":
+            username = params.get("username", "")
+            if not username:
+                return {"tool_name": tool_name, "success": False, "error": "缺少用户名"}
+            return {"tool_name": tool_name, **cls.execute_user_del(username)}
+
+        return {"tool_name": tool_name, "success": False, "error": f"未知工具: {tool_name}"}
+
+    @classmethod
     def execute_disk_check(cls) -> Dict:
         """Execute df -h command"""
         try:

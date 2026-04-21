@@ -93,6 +93,33 @@ class SafetyMonitor:
         return event
 
     @classmethod
+    def analyze_tool_call(cls, tool_name: str, params: dict) -> Tuple[str, str, bool]:
+        """Analyze a structured tool call for risk.
+        Returns: (risk_level, description, requires_confirmation)
+        """
+        if tool_name == "delete_user":
+            username = params.get("username", "")
+            if username == "root":
+                return "critical", f"尝试删除 root 用户", False
+            return "high", f"删除系统用户: {username}", True
+
+        if tool_name == "create_user":
+            username = params.get("username", "")
+            return "medium", f"创建新用户: {username}", True
+
+        if tool_name == "search_files":
+            path = params.get("path", "/home")
+            from app.services.executor import CommandExecutor
+            if not CommandExecutor._is_safe_search_path(path):
+                return "high", f"搜索路径不在允许范围内: {path}", True
+            return "low", f"文件搜索: {path}", False
+
+        if tool_name in ("get_disk_usage", "list_processes", "list_ports", "list_users"):
+            return "low", f"查询类操作: {tool_name}", False
+
+        return "medium", f"未知工具调用: {tool_name}", True
+
+    @classmethod
     def get_risk_level_number(cls, risk_level: str) -> int:
         """Convert risk level to number for comparison"""
         levels = {"low": 1, "medium": 2, "high": 3, "critical": 4}

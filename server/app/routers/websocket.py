@@ -142,7 +142,7 @@ async def websocket_chat(websocket: WebSocket, token: str = "", session_id: Opti
 
 
 async def handle_chat_message(session_id: str, user_id: int, content: str):
-    """Handle incoming chat message"""
+    """Handle incoming chat message using tool-calling."""
     # Add user message to history
     await dialogue_manager.add_message(session_id, "user", content, user_id)
 
@@ -153,22 +153,45 @@ async def handle_chat_message(session_id: str, user_id: int, content: str):
         "timestamp": datetime.utcnow().isoformat()
     })
 
-    # Try command conversion first, then fallback to general chat.
-    command = None
-    command_result = await ai_client.natural_language_to_command(content)
-    if command_result.get("success") and command_result.get("command"):
-        command = command_result["command"]
-    else:
-        # AI unavailable — try rule-based fallback
-        rule_result = ai_client._rule_based_convert(content)
-        if rule_result and rule_result.get("command"):
-            command = rule_result["command"]
+    # Use tool-calling to interpret user intent
+    ai_result = await ai_client.process_with_tools(session_id, content)
 
-    if command:
-        await handle_command_request(session_id, user_id, content, command)
+    if ai_result.get("type") == "error":
+        await manager.send_message(session_id, {
+            "type": "error",
+            "content": f"AI 服务错误: {ai_result.get('error', '未知错误')}",
+            "timestamp": datetime.utcnow().isoformat()
+        })
         return
 
-    await handle_general_chat(session_id, user_id, content)
+    if ai_result.get("type") == "chat":
+        response = ai_result.get("response", "有什么可以帮助你的吗？")
+        await manager.send_message(session_id, {
+            "type": "ai_response",
+            "content": response,
+            "timestamp": datetime.utcnow().isoformat()
+        })
+        await dialogue_manager.add_message(session_id, "assistant", response, user_id)
+        return
+
+    if ai_result.get("type") == "tool_calls":
+        tool_calls = ai_result.get("tool_calls", [])
+        if not tool_calls:
+            await manager.send_message(session_id, {
+                "type": "error",
+                "content": "AI 没有返回有效的工具调用",
+                "timestamp": datetime.utcnow().isoformat()
+            })
+            return
+        tc = tool_calls[0]
+        await handle_tool_request(session_id, user_id, content, tc)
+        return
+
+    await manager.send_message(session_id, {
+        "type": "error",
+        "content": "AI 返回了无法识别的响应类型",
+        "timestamp": datetime.utcnow().isoformat()
+    })
 
 
 async def handle_command_request(session_id: str, user_id: int, natural_language: str, command: str):
@@ -256,6 +279,101 @@ async def handle_command_request(session_id: str, user_id: int, natural_language
     await dialogue_manager.add_message(session_id, "assistant", explanation, user_id)
 
 
+async def handle_tool_request(session_id: str, user_id: int, natural_language: str, tool_call: dict):
+    """Handle a structured tool call request."""
+    tool_name = tool_call.get("name", "")
+    params = tool_call.get("arguments", {})
+    command_display = f"{tool_name}({json.dumps(params, ensure_ascii=False)})"
+
+    risk_level, description, requires_confirm = safety_monitor.analyze_tool_call(tool_name, params)
+    blocked = safety_monitor.is_blocked(risk_level)
+    decision_text = safety_monitor.explain_decision(
+        risk_level=risk_level,
+        description=description,
+        blocked=blocked,
+        requires_confirmation=requires_confirm
+    )
+
+    if blocked:
+        await _persist_ws_command(
+            user_id=user_id,
+            natural_language=natural_language,
+            command_text=command_display,
+            risk_level=risk_level,
+            execution_status="blocked",
+            execution_result=decision_text,
+            risk_approved=-1,
+        )
+        await manager.send_message(session_id, {
+            "type": "command_blocked",
+            "content": decision_text,
+            "risk_level": risk_level,
+            "command": command_display,
+            "timestamp": datetime.utcnow().isoformat()
+        })
+        await dialogue_manager.add_message(session_id, "assistant", decision_text, user_id)
+        return
+
+    if requires_confirm:
+        await _persist_ws_command(
+            user_id=user_id,
+            natural_language=natural_language,
+            command_text=command_display,
+            risk_level=risk_level,
+            execution_status="pending",
+            execution_result=decision_text,
+            risk_approved=0,
+        )
+        await manager.send_message(session_id, {
+            "type": "command_confirmation",
+            "content": f"{decision_text}\n即将执行: {command_display}",
+            "risk_level": risk_level,
+            "command": command_display,
+            "requires_confirmation": True,
+            "timestamp": datetime.utcnow().isoformat()
+        })
+        return
+
+    # Execute tool
+    result = command_executor.dispatch_tool(tool_name, params)
+    success = result.get("success", False)
+    raw_output = result.get("raw") or result.get("message") or result.get("error") or result.get("files") or result.get("processes") or result.get("ports") or result.get("users") or result.get("data") or str(result)
+    if isinstance(raw_output, list):
+        if raw_output and isinstance(raw_output[0], dict):
+            output = "\n".join(json.dumps(item, ensure_ascii=False) for item in raw_output)
+        else:
+            output = "\n".join(str(item) for item in raw_output)
+    else:
+        output = str(raw_output)
+
+    explanation = await ai_client.explain_result(
+        command_display,
+        output,
+        is_error=not success
+    )
+
+    await manager.send_message(session_id, {
+        "type": "command_result",
+        "success": success,
+        "command": command_display,
+        "output": output,
+        "explanation": explanation,
+        "risk_level": risk_level,
+        "timestamp": datetime.utcnow().isoformat()
+    })
+
+    await _persist_ws_command(
+        user_id=user_id,
+        natural_language=natural_language,
+        command_text=command_display,
+        risk_level=risk_level,
+        execution_status="executed" if success else "failed",
+        execution_result=output,
+        risk_approved=1,
+    )
+    await dialogue_manager.add_message(session_id, "assistant", explanation, user_id)
+
+
 async def handle_general_chat(session_id: str, user_id: int, content: str):
     """Handle general chat with AI"""
     context = await dialogue_manager.get_context_summary(session_id)
@@ -286,7 +404,7 @@ async def handle_general_chat(session_id: str, user_id: int, content: str):
 
 
 async def handle_confirmation(session_id: str, user_id: int, data: dict):
-    """Handle command confirmation"""
+    """Handle command or tool-call confirmation."""
     command = data.get("command")
     confirmed = data.get("confirmed", False)
 
@@ -306,56 +424,86 @@ async def handle_confirmation(session_id: str, user_id: int, data: dict):
         })
         return
 
+    # Detect structured tool call: tool_name({...})
+    tool_match = re.match(r'^(\w+)\((\{.*\})\)$', command)
+    if tool_match:
+        tool_name = tool_match.group(1)
+        try:
+            params = json.loads(tool_match.group(2))
+        except json.JSONDecodeError:
+            params = {}
+
+        risk_level, description, _ = safety_monitor.analyze_tool_call(tool_name, params)
+        if safety_monitor.is_blocked(risk_level):
+            decision_text = safety_monitor.explain_decision(
+                risk_level=risk_level, description=description, blocked=True, requires_confirmation=False
+            )
+            await _persist_ws_command(
+                user_id=user_id, natural_language=command, command_text=command,
+                risk_level=risk_level, execution_status="blocked",
+                execution_result=decision_text, risk_approved=-1,
+            )
+            await manager.send_message(session_id, {
+                "type": "command_blocked", "content": decision_text,
+                "risk_level": risk_level, "command": command,
+                "timestamp": datetime.utcnow().isoformat()
+            })
+            return
+
+        result = command_executor.dispatch_tool(tool_name, params)
+        success = result.get("success", False)
+        raw_output = result.get("raw") or result.get("message") or result.get("error") or result.get("files") or result.get("processes") or result.get("ports") or result.get("users") or result.get("data") or str(result)
+        if isinstance(raw_output, list):
+            if raw_output and isinstance(raw_output[0], dict):
+                output = "\n".join(json.dumps(item, ensure_ascii=False) for item in raw_output)
+            else:
+                output = "\n".join(str(item) for item in raw_output)
+        else:
+            output = str(raw_output)
+        explanation = await ai_client.explain_result(command, output, is_error=not success)
+
+        await manager.send_message(session_id, {
+            "type": "command_result", "success": success, "command": command,
+            "output": output, "explanation": explanation, "risk_level": risk_level,
+            "timestamp": datetime.utcnow().isoformat()
+        })
+        await _persist_ws_command(
+            user_id=user_id, natural_language=command, command_text=command,
+            risk_level=risk_level, execution_status="executed" if success else "failed",
+            execution_result=output, risk_approved=1,
+        )
+        await dialogue_manager.add_message(session_id, "assistant", explanation, user_id)
+        return
+
+    # Legacy raw-command confirmation path
     risk_level, description, _ = safety_monitor.analyze_command(command)
     if safety_monitor.is_blocked(risk_level):
         decision_text = safety_monitor.explain_decision(
-            risk_level=risk_level,
-            description=description,
-            blocked=True,
-            requires_confirmation=False
+            risk_level=risk_level, description=description, blocked=True, requires_confirmation=False
         )
         await _persist_ws_command(
-            user_id=user_id,
-            natural_language=command,
-            command_text=command,
-            risk_level=risk_level,
-            execution_status="blocked",
-            execution_result=decision_text,
-            risk_approved=-1,
+            user_id=user_id, natural_language=command, command_text=command,
+            risk_level=risk_level, execution_status="blocked",
+            execution_result=decision_text, risk_approved=-1,
         )
         await manager.send_message(session_id, {
-            "type": "command_blocked",
-            "content": decision_text,
-            "risk_level": risk_level,
-            "command": command,
+            "type": "command_blocked", "content": decision_text,
+            "risk_level": risk_level, "command": command,
             "timestamp": datetime.utcnow().isoformat()
         })
         return
 
-    # Execute command
     success, output = command_executor.execute_raw_command(command)
-
     explanation = await ai_client.explain_result(command, output, is_error=not success)
 
     await manager.send_message(session_id, {
-        "type": "command_result",
-        "success": success,
-        "command": command,
-        "output": output,
-        "explanation": explanation,
-        "risk_level": risk_level,
+        "type": "command_result", "success": success, "command": command,
+        "output": output, "explanation": explanation, "risk_level": risk_level,
         "timestamp": datetime.utcnow().isoformat()
     })
-
     await _persist_ws_command(
-        user_id=user_id,
-        natural_language=command,
-        command_text=command,
-        risk_level=risk_level,
-        execution_status="executed" if success else "failed",
-        execution_result=output,
-        risk_approved=1,
+        user_id=user_id, natural_language=command, command_text=command,
+        risk_level=risk_level, execution_status="executed" if success else "failed",
+        execution_result=output, risk_approved=1,
     )
-
-    # Add to history
     await dialogue_manager.add_message(session_id, "assistant", explanation, user_id)
