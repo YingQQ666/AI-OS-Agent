@@ -312,6 +312,7 @@ async def handle_tool_request(session_id: str, user_id: int, natural_language: s
             "timestamp": datetime.utcnow().isoformat()
         })
         await dialogue_manager.add_message(session_id, "assistant", decision_text, user_id)
+        ai_client.add_exchange(session_id, natural_language, decision_text)
         return
 
     if requires_confirm:
@@ -332,6 +333,7 @@ async def handle_tool_request(session_id: str, user_id: int, natural_language: s
             "requires_confirmation": True,
             "timestamp": datetime.utcnow().isoformat()
         })
+        ai_client.add_exchange(session_id, natural_language, f"{decision_text}\n即将执行: {command_display}")
         return
 
     # Execute tool
@@ -372,6 +374,7 @@ async def handle_tool_request(session_id: str, user_id: int, natural_language: s
         risk_approved=1,
     )
     await dialogue_manager.add_message(session_id, "assistant", explanation, user_id)
+    ai_client.add_exchange(session_id, natural_language, explanation)
 
 
 async def handle_general_chat(session_id: str, user_id: int, content: str):
@@ -473,6 +476,7 @@ async def handle_confirmation(session_id: str, user_id: int, data: dict):
             execution_result=output, risk_approved=1,
         )
         await dialogue_manager.add_message(session_id, "assistant", explanation, user_id)
+        ai_client.add_exchange(session_id, command, explanation)
         return
 
     # Legacy raw-command confirmation path
@@ -507,3 +511,4 @@ async def handle_confirmation(session_id: str, user_id: int, data: dict):
         execution_result=output, risk_approved=1,
     )
     await dialogue_manager.add_message(session_id, "assistant", explanation, user_id)
+    ai_client.add_exchange(session_id, command, explanation)

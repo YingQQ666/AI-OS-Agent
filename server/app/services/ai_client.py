@@ -133,7 +133,7 @@ TOOLS: List[Dict[str, Any]] = [
     }
 ]
 
-SYSTEM_PROMPT_WITH_TOOLS = """你是一个Linux服务器智能管理助手。你可以调用系统工具来帮助用户完成管理任务。
+SYSTEM_PROMPT_WITH_TOOLS = """你是 Kimi，由月之暗面（Moonshot AI）开发的大语言模型。你当前的角色是一个 Linux 服务器智能管理助手，可以调用系统工具来帮助用户完成管理任务。
 
 可用工具包括：
 - get_disk_usage: 查看磁盘使用情况
@@ -202,10 +202,6 @@ class AIClient:
             )
             msg = completion.choices[0].message
 
-            self.conversations[session_id].append(
-                {"role": "user", "content": user_message}
-            )
-
             if msg.tool_calls:
                 tool_calls = []
                 for tc in msg.tool_calls:
@@ -218,13 +214,15 @@ class AIClient:
                         "name": tc.function.name,
                         "arguments": args
                     })
-                # Do NOT append the assistant message with tool_calls to history,
-                # because the OpenAI API requires every tool_call to be followed
-                # by a tool response message. We handle tool execution at the
-                # application layer and add the final explanation later.
+                # Do NOT append the user message yet; the caller will add the
+                # complete exchange (user + assistant explanation) after tool
+                # execution via add_exchange().
                 return {"type": "tool_calls", "tool_calls": tool_calls}
 
             response_text = msg.content or ""
+            self.conversations[session_id].append(
+                {"role": "user", "content": user_message}
+            )
             self.conversations[session_id].append(
                 {"role": "assistant", "content": response_text}
             )
@@ -369,9 +367,18 @@ class AIClient:
                     {"role": "user", "content": prompt}
                 ]
             )
-            return completion.choices[0].message.content or ""
+            content = completion.choices[0].message.content
+            if content and content.strip():
+                return content.strip()
+            return f"命令执行{'失败' if is_error else '成功'}，结果如下：\n{result}"
         except Exception:
             return f"命令执行{'失败' if is_error else '成功'}：{result}"
+
+    def add_exchange(self, session_id: str, user_message: str, assistant_message: str) -> None:
+        if session_id not in self.conversations:
+            self.conversations[session_id] = []
+        self.conversations[session_id].append({"role": "user", "content": user_message})
+        self.conversations[session_id].append({"role": "assistant", "content": assistant_message})
 
     def clear_context(self, session_id: str):
         if session_id in self.conversations:

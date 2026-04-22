@@ -185,7 +185,7 @@ class CommandExecutor:
                 cmd = ["lsof", "-i", f":{port}"]
             else:
                 cmd = ["lsof", "-i"]
-            result = cls._run_command(cmd, timeout=30)
+            result = cls._run_command(cmd, timeout=60)
             if result.returncode != 0 and not result.stdout:
                 return {"success": False, "error": result.stderr.strip() or "端口查询失败"}
 
