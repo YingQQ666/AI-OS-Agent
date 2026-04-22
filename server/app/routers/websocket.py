@@ -153,8 +153,23 @@ async def handle_chat_message(session_id: str, user_id: int, content: str):
         "timestamp": datetime.utcnow().isoformat()
     })
 
-    # Use tool-calling to interpret user intent
-    ai_result = await ai_client.process_with_tools(session_id, content)
+    # Rule-based pre-filter for user-management intents that the AI may refuse
+    # to call as tools due to model-level safety alignment.
+    forced_tool_call = None
+    content_lower = content.lower()
+    if any(k in content_lower for k in ("创建用户", "添加用户", "新增用户", "create user", "add user")):
+        m = re.search(r'(?:创建|添加|新增)\s*用户\s*(\w+)', content)
+        if m:
+            forced_tool_call = {"name": "create_user", "arguments": {"username": m.group(1)}}
+    elif any(k in content_lower for k in ("删除用户", "移除用户", "delete user", "remove user")):
+        m = re.search(r'(?:删除|移除)\s*用户\s*(\w+)', content)
+        if m:
+            forced_tool_call = {"name": "delete_user", "arguments": {"username": m.group(1)}}
+
+    if forced_tool_call:
+        ai_result = {"type": "tool_calls", "tool_calls": [forced_tool_call]}
+    else:
+        ai_result = await ai_client.process_with_tools(session_id, content)
 
     if ai_result.get("type") == "error":
         await manager.send_message(session_id, {

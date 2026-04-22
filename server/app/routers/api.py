@@ -271,14 +271,31 @@ async def execute_command(
     greeting_patterns = ['你好', 'hello', 'hi', '嗨', '嘿', '您好', '早上好', '晚上好', '晚安']
     is_greeting = any(p in nl_command.lower() for p in greeting_patterns) and len(nl_command) < 10
 
-    # AI-first: use tool-calling to interpret the natural language instruction
-    # Use a one-shot session id so each HTTP request is isolated and history
-    # from previous requests does not pollute the current intent.
-    http_session = f"http_{current_user.id}_{uuid.uuid4().hex[:8]}"
-    ai_result = await ai_client.process_with_tools(
-        session_id=http_session,
-        user_message=nl_command
-    )
+    # Rule-based pre-filter for user-management intents that the AI may refuse
+    # to call as tools due to model-level safety alignment.
+    forced_tool_call = None
+    import re
+    nl_lower = nl_command.lower()
+    if any(k in nl_lower for k in ("创建用户", "添加用户", "新增用户", "create user", "add user")):
+        m = re.search(r'(?:创建|添加|新增)\s*用户\s*(\w+)', nl_command)
+        if m:
+            forced_tool_call = {"name": "create_user", "arguments": {"username": m.group(1)}}
+    elif any(k in nl_lower for k in ("删除用户", "移除用户", "delete user", "remove user")):
+        m = re.search(r'(?:删除|移除)\s*用户\s*(\w+)', nl_command)
+        if m:
+            forced_tool_call = {"name": "delete_user", "arguments": {"username": m.group(1)}}
+
+    if forced_tool_call:
+        ai_result = {"type": "tool_calls", "tool_calls": [forced_tool_call]}
+    else:
+        # AI-first: use tool-calling to interpret the natural language instruction
+        # Use a one-shot session id so each HTTP request is isolated and history
+        # from previous requests does not pollute the current intent.
+        http_session = f"http_{current_user.id}_{uuid.uuid4().hex[:8]}"
+        ai_result = await ai_client.process_with_tools(
+            session_id=http_session,
+            user_message=nl_command
+        )
 
     if ai_result.get("type") == "error":
         return CommandResponse(

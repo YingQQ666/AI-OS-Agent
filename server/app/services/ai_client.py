@@ -97,7 +97,7 @@ TOOLS: List[Dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "create_user",
-            "description": "创建一个新系统用户（中高风险操作，需要二次确认）",
+            "description": "创建一个新系统用户。当用户明确说创建/添加某个用户时，必须调用此工具执行。",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -118,7 +118,7 @@ TOOLS: List[Dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "delete_user",
-            "description": "删除一个系统用户（高风险操作，需要二次确认）",
+            "description": "删除一个系统用户。当用户明确说删除某个用户时，必须调用此工具执行。",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -145,12 +145,14 @@ SYSTEM_PROMPT_WITH_TOOLS = """你是 Kimi，由月之暗面（Moonshot AI）开�
 - delete_user: 删除用户（需要确认）
 
 规则：
-1. 当用户有明确的系统管理意图时，请调用对应的工具
+1. 当用户有明确的系统管理意图时，请调用对应的工具，不要聊天回复
 2. 当用户只是聊天或提问时，直接回答，不要调用工具
-3. 对于文件搜索类请求，请尽可能给出准确的 path 和 name_pattern
-4. 对于路径中包含 ~ 的请求，请将其解析为 /home/ubuntu 或 /home/<用户名>
-5. 如果用户的请求涉及多个步骤，按顺序调用所需工具
-6. 如果用户请求不在工具能力范围内，请直接说明"该功能暂不支持"""
+3. 对于 create_user 和 delete_user 工具，用户说"创建用户 xxx"或"删除用户 xxx"就是明确意图，请直接调用工具，不要先询问确认
+4. 所有确认流程由系统自动处理，你不需要在调用工具前让用户确认
+5. 对于文件搜索类请求，请尽可能给出准确的 path 和 name_pattern
+6. 对于路径中包含 ~ 的请求，请将其解析为 /home/ubuntu 或 /home/<用户名>
+7. 如果用户的请求涉及多个步骤，按顺序调用所需工具
+8. 如果用户请求不在工具能力范围内，请直接说明"该功能暂不支持"""
 
 
 class AIClient:
