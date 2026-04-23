@@ -163,6 +163,20 @@ class ChatWindow:
         self.input_entry.bind('<Return>', lambda e: self.send_message())
         self.input_entry.bind('<Control-v>', self._on_paste)
 
+        # Voice input button (placeholder for future multimodal expansion)
+        voice_btn = tk.Button(
+            input_container,
+            text='Mic',
+            font=('Arial', 12),
+            command=self._on_voice_button,
+            bg=self.colors["button_bg"],
+            fg=self.colors["button_text"],
+            relief=tk.FLAT,
+            padx=10,
+            cursor='hand2'
+        )
+        voice_btn.pack(side=tk.RIGHT, padx=(0, 0), pady=5)
+
         send_btn = tk.Button(
             input_container,
             text='Send',
@@ -366,17 +380,33 @@ class ChatWindow:
         )
         name_label.pack(anchor='w')
 
-        # Message text
-        text_label = tk.Label(
+        # Message text - use Text widget for better formatting support
+        text_widget = tk.Text(
             bubble_frame,
-            text=text,
             font=('Microsoft YaHei', 11),
             bg=bubble_color,
             fg=text_color,
-            wraplength=400,
-            justify=tk.LEFT
+            wrap=tk.WORD,
+            height=1,
+            width=50,
+            padx=0,
+            pady=0,
+            relief=tk.FLAT,
+            highlightthickness=0
         )
-        text_label.pack(anchor='w', pady=(2, 0))
+        text_widget.insert(tk.END, text)
+        text_widget.config(state=tk.DISABLED)
+        # Auto-adjust height based on content
+        lines = text.split('\n')
+        estimated_height = min(max(len(lines), 1), 30)
+        for line in lines:
+            if len(line) > 60:
+                estimated_height += len(line) // 60
+        text_widget.config(height=estimated_height)
+        text_widget.pack(anchor='w', pady=(2, 0), fill=tk.X)
+
+        # Make links clickable
+        self._make_links_clickable(text_widget, text, bubble_color)
 
         # Images
         if images and PIL_AVAILABLE:
@@ -430,6 +460,27 @@ class ChatWindow:
         if self.typing_label:
             self.typing_label.destroy()
             self.typing_label = None
+
+    def _make_links_clickable(self, text_widget, text, bg_color):
+        """Make any URLs in text clickable."""
+        import re
+        url_pattern = r'https?://[^\s<>"\')\]]+'
+        for match in re.finditer(url_pattern, text):
+            start_idx = f"1.{match.start()}"
+            end_idx = f"1.{match.end()}"
+            text_widget.tag_config("link", foreground="#4A90E2", underline=True)
+            text_widget.tag_add("link", start_idx, end_idx)
+
+    def _on_voice_button(self):
+        """Placeholder for voice input functionality."""
+        self._show_status('语音输入功能即将推出')
+        # Future: integrate speech_recognition library
+        # import speech_recognition as sr
+        # r = sr.Recognizer()
+        # with sr.Microphone() as source:
+        #     audio = r.listen(source)
+        #     text = r.recognize_google(audio, language='zh-CN')
+        #     self.input_entry.insert(tk.END, text)
 
     def show(self):
         """Show the window."""

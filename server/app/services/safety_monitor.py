@@ -186,6 +186,18 @@ class SafetyMonitor:
         return risk_level == "critical"
 
     @classmethod
+    def _get_env_context_for_explanation(cls) -> str:
+        """Get environment context to include in risk explanations."""
+        parts = []
+        disk = cls._get_disk_usage_percent()
+        if disk is not None:
+            parts.append(f"磁盘使用率 {disk}%")
+        load = cls._get_load_average()
+        if load is not None:
+            parts.append(f"系统负载 {load}")
+        return "；".join(parts) if parts else ""
+
+    @classmethod
     def explain_decision(
         cls,
         risk_level: str,
@@ -194,11 +206,14 @@ class SafetyMonitor:
         requires_confirmation: bool
     ) -> str:
         """Generate a user-friendly explanation for risk decision."""
+        env_ctx = cls._get_env_context_for_explanation()
+        env_suffix = f"\n当前系统状态: {env_ctx}" if env_ctx else ""
+
         if blocked:
-            return f"安全策略已阻止该操作。风险等级: {risk_level}。原因: {description}。"
+            return f"安全策略已阻止该操作。风险等级: {risk_level}。原因: {description}。{env_suffix}"
         if requires_confirmation:
-            return f"该操作风险等级为 {risk_level}。原因: {description}。请确认后再执行。"
-        return f"风险评估通过。风险等级: {risk_level}。说明: {description}。"
+            return f"该操作风险等级为 {risk_level}。原因: {description}。请确认后再执行。{env_suffix}"
+        return f"风险评估通过。风险等级: {risk_level}。说明: {description}。{env_suffix}"
 
 
 safety_monitor = SafetyMonitor()
