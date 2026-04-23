@@ -18,24 +18,24 @@ class LoginWindow:
         """Create login window."""
         self.root = tk.Tk()
         self.root.title('Hackathon Agent - 登录')
-        self.root.geometry('450x520')
+        self.root.geometry('420x550')
         self.root.resizable(False, False)
         self.root.configure(bg='#F0F2F5')
 
         # Center window
         screen_w = self.root.winfo_screenwidth()
         screen_h = self.root.winfo_screenheight()
-        x = (screen_w - 450) // 2
-        y = (screen_h - 520) // 2
-        self.root.geometry(f'450x520+{x}+{y}')
+        x = (screen_w - 420) // 2
+        y = (screen_h - 550) // 2
+        self.root.geometry(f'420x550+{x}+{y}')
 
-        # Main card frame
-        card = tk.Frame(self.root, bg='white', padx=40, pady=40)
-        card.place(relx=0.5, rely=0.5, anchor='center', width=400, height=480)
+        # Main card frame with padding
+        card = tk.Frame(self.root, bg='white')
+        card.pack(expand=True, fill=tk.BOTH, padx=20, pady=20)
 
-        # Robot icon
-        icon_label = tk.Label(card, text='🤖', font=('Arial', 48), bg='white')
-        icon_label.pack(pady=(0, 10))
+        # Robot icon (use text to avoid emoji rendering issues)
+        icon_label = tk.Label(card, text='[AI]', font=('Arial', 32), bg='white', fg='#4A90E2')
+        icon_label.pack(pady=(20, 5))
 
         # Title
         title = tk.Label(
@@ -56,16 +56,20 @@ class LoginWindow:
         )
         subtitle.pack(pady=(5, 25))
 
+        # Form container
+        form = tk.Frame(card, bg='white', padx=20)
+        form.pack(fill=tk.X)
+
         # Server URL
         tk.Label(
-            card,
+            form,
             text='服务器地址',
             font=('Microsoft YaHei', 10),
             bg='white',
             fg='#333333'
         ).pack(anchor='w')
         self.server_entry = tk.Entry(
-            card,
+            form,
             width=35,
             font=('Microsoft YaHei', 11),
             relief=tk.FLAT,
@@ -74,18 +78,18 @@ class LoginWindow:
             highlightbackground='#E0E0E0'
         )
         self.server_entry.insert(0, 'http://localhost:8000')
-        self.server_entry.pack(pady=(5, 15), ipady=5)
+        self.server_entry.pack(fill=tk.X, pady=(5, 15), ipady=5)
 
         # Username
         tk.Label(
-            card,
+            form,
             text='用户名',
             font=('Microsoft YaHei', 10),
             bg='white',
             fg='#333333'
         ).pack(anchor='w')
         self.username_entry = tk.Entry(
-            card,
+            form,
             width=35,
             font=('Microsoft YaHei', 11),
             relief=tk.FLAT,
@@ -93,18 +97,18 @@ class LoginWindow:
             highlightcolor='#4A90E2',
             highlightbackground='#E0E0E0'
         )
-        self.username_entry.pack(pady=(5, 15), ipady=5)
+        self.username_entry.pack(fill=tk.X, pady=(5, 15), ipady=5)
 
         # Password
         tk.Label(
-            card,
+            form,
             text='密码',
             font=('Microsoft YaHei', 10),
             bg='white',
             fg='#333333'
         ).pack(anchor='w')
         self.password_entry = tk.Entry(
-            card,
+            form,
             width=35,
             font=('Microsoft YaHei', 11),
             show='*',
@@ -113,21 +117,20 @@ class LoginWindow:
             highlightcolor='#4A90E2',
             highlightbackground='#E0E0E0'
         )
-        self.password_entry.pack(pady=(5, 25), ipady=5)
+        self.password_entry.pack(fill=tk.X, pady=(5, 25), ipady=5)
 
         # Login button
         login_btn = tk.Button(
-            card,
+            form,
             text='登 录',
             command=self.login,
             bg='#4A90E2',
             fg='white',
             font=('Microsoft YaHei', 12, 'bold'),
             relief=tk.FLAT,
-            width=25,
             cursor='hand2'
         )
-        login_btn.pack(pady=10, ipady=5)
+        login_btn.pack(fill=tk.X, pady=10, ipady=5)
 
         # Auto-fill from env
         import os

@@ -96,7 +96,7 @@ class ChatWindow:
         title_frame.pack_propagate(False)
         title = tk.Label(
             title_frame,
-            text='🤖 Hackathon Agent',
+            text='[AI] Hackathon Agent',
             font=('Microsoft YaHei', 14, 'bold'),
             bg=self.colors["title_bg"],
             fg=self.colors["title_text"]
@@ -106,7 +106,7 @@ class ChatWindow:
         # Theme toggle
         theme_btn = tk.Label(
             title_frame,
-            text='🌙' if self.theme == 'light' else '☀️',
+            text='Dark' if self.theme == 'light' else 'Light',
             font=('Arial', 12),
             bg=self.colors["title_bg"],
             fg=self.colors["title_text"],
@@ -165,7 +165,7 @@ class ChatWindow:
 
         send_btn = tk.Button(
             input_container,
-            text='➤',
+            text='Send',
             font=('Arial', 14),
             command=self.send_message,
             bg=self.colors["button_bg"],
@@ -342,7 +342,7 @@ class ChatWindow:
         msg_frame.pack(fill=tk.X, padx=10, pady=5)
 
         # Avatar
-        avatar_text = '👤' if is_user else '🤖'
+        avatar_text = 'User' if is_user else 'AI'
         avatar = tk.Label(
             msg_frame,
             text=avatar_text,
@@ -416,7 +416,7 @@ class ChatWindow:
 
         self.typing_label = tk.Label(
             self.chat_frame,
-            text='🤖 Agent 正在输入...',
+            text='AI Agent 正在输入...',
             font=('Microsoft YaHei', 10, 'italic'),
             fg=self.colors["timestamp"],
             bg=self.colors["chat_bg"]
