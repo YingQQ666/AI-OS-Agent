@@ -50,14 +50,14 @@ class HackathonAgentApp:
                 http.login()
                 self._log('login() succeeded')
                 # Schedule UI setup back on the tkinter main thread.
-                import tkinter as tk
-                tk.Tcl().after(0, lambda: self._setup_ui_after_login(server_url, username, http))
+                if self.login_window and self.login_window.root:
+                    self.login_window.root.after(0, lambda: self._setup_ui_after_login(server_url, username, http))
             except Exception as e:
                 import traceback
                 self._log(f'EXCEPTION in thread: {e}')
                 self._log(traceback.format_exc())
-                import tkinter as tk
-                tk.Tcl().after(0, lambda msg=str(e): self._show_login_error(msg))
+                if self.login_window and self.login_window.root:
+                    self.login_window.root.after(0, lambda msg=str(e): self._show_login_error(msg))
 
         self._log('starting thread')
         threading.Thread(target=_login_thread, daemon=True).start()
