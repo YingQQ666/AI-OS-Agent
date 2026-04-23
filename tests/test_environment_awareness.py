@@ -394,11 +394,11 @@ def test_continuous_state(api: AgentAPIClient):
         session_id = f"continuity-test-{uuid.uuid4().hex[:6]}"
 
         # First query sets context
-        r1 = api.execute("搜索 /workspace 下的 .py 文件")
+        r1 = api.execute("搜索 /home/ubuntu 下的 .py 文件")
         time.sleep(1)
 
         # Second query references first (with explicit path to avoid fallback to /)
-        r2 = api.execute("在 /workspace 下再搜索 .txt 文件")
+        r2 = api.execute("在 /home/ubuntu 下再搜索 .txt 文件")
 
         if r2.get("success"):
             ok("context_continuity_basic")
