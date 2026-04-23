@@ -4,7 +4,7 @@
 
 **项目**: Hackathon Agent - 自然语言驱动的 Linux 服务器管理 Agent
 **服务端**: FastAPI + Uvicorn，运行在 localhost:8000
-**AI 模型**: kimi-k2.6 (Moonshot API)
+**AI 模型**: kimi-k2.5 (Moonshot API)
 **数据库**: SQLite (hackathon.db)
 
 **已完成的测试**:
@@ -28,39 +28,6 @@
 
 ---
 
-## 环境准备 (Docker)
-
-用户已确认可直接进入 Docker。测试应在隔离容器中进行。
-
-### Dockerfile 要求
-
-```dockerfile
-FROM ubuntu:22.04
-ENV DEBIAN_FRONTEND=noninteractive
-RUN apt-get update && apt-get install -y \
-    python3.10 python3-pip sudo lsof psmisc procps curl net-tools
-# 创建测试用户
-RUN useradd -m -s /bin/bash testuser && \
-    echo "testuser:testpass" | chpasswd && \
-    usermod -aG sudo testuser && \
-    echo "testuser ALL=(ALL) NOPASSWD:ALL" >> /etc/sudoers
-WORKDIR /app
-COPY server/ .
-RUN pip3 install -r requirements.txt
-EXPOSE 8000
-CMD ["python3", "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
-```
-
-### 构建和运行
-
-```bash
-cd /home/ubuntu/claude_home/hackathon_agent
-docker build -t hackathon-agent-test .
-docker run -d -p 8001:8000 --name agent-test hackathon-agent-test
-# 测试使用 http://localhost:8001
-```
-
----
 
 ## 测试用例
 

@@ -1,10 +1,12 @@
+import os
 import re
+import subprocess
 from typing import Tuple, Optional
 from app.models.risk_event import RiskEvent
 
 
 class SafetyMonitor:
-    """Security risk detection and prevention service"""
+    """Security risk detection and prevention service with environment awareness"""
 
     # High risk patterns
     HIGH_RISK_PATTERNS = [
@@ -49,6 +51,49 @@ class SafetyMonitor:
     ]
 
     ALL_PATTERNS = HIGH_RISK_PATTERNS + MEDIUM_RISK_PATTERNS + LOW_RISK_PATTERNS
+
+    @classmethod
+    def _get_disk_usage_percent(cls) -> Optional[int]:
+        """Get root disk usage percentage."""
+        try:
+            result = subprocess.run(["df", "/"], capture_output=True, text=True, timeout=5)
+            lines = result.stdout.strip().split("\n")
+            if len(lines) >= 2:
+                parts = lines[1].split()
+                if len(parts) >= 5:
+                    return int(parts[4].replace("%", ""))
+        except Exception:
+            pass
+        return None
+
+    @classmethod
+    def _get_load_average(cls) -> Optional[float]:
+        """Get 1-minute load average."""
+        try:
+            with open("/proc/loadavg", "r") as f:
+                return float(f.read().strip().split()[0])
+        except Exception:
+            pass
+        return None
+
+    @classmethod
+    def _adjust_risk_by_env(cls, risk_level: str, tool_name: str) -> str:
+        """Adjust risk level based on environment state."""
+        # If disk is critically full (>90%), file operations become higher risk
+        disk_usage = cls._get_disk_usage_percent()
+        if disk_usage is not None and disk_usage > 90:
+            if tool_name in ("search_files", "create_user"):
+                if cls.get_risk_level_number(risk_level) < cls.get_risk_level_number("high"):
+                    return "high"
+
+        # If system load is very high (>10), resource-intensive ops become higher risk
+        load = cls._get_load_average()
+        if load is not None and load > 10:
+            if tool_name in ("list_processes", "search_files"):
+                if cls.get_risk_level_number(risk_level) < cls.get_risk_level_number("medium"):
+                    return "medium"
+
+        return risk_level
 
     @classmethod
     def analyze_command(cls, command: str) -> Tuple[str, str, bool]:
@@ -101,23 +146,33 @@ class SafetyMonitor:
             username = params.get("username", "")
             if username == "root":
                 return "critical", f"尝试删除 root 用户", False
-            return "high", f"删除系统用户: {username}", True
+            risk_level = "high"
+            risk_level = cls._adjust_risk_by_env(risk_level, tool_name)
+            return risk_level, f"删除系统用户: {username}", True
 
         if tool_name == "create_user":
             username = params.get("username", "")
-            return "medium", f"创建新用户: {username}", True
+            risk_level = "medium"
+            risk_level = cls._adjust_risk_by_env(risk_level, tool_name)
+            return risk_level, f"创建新用户: {username}", True
 
         if tool_name == "search_files":
             path = params.get("path", "/home")
             from app.services.executor import CommandExecutor
             if not CommandExecutor._is_safe_search_path(path):
                 return "high", f"搜索路径不在允许范围内: {path}", True
-            return "low", f"文件搜索: {path}", False
+            risk_level = "low"
+            risk_level = cls._adjust_risk_by_env(risk_level, tool_name)
+            return risk_level, f"文件搜索: {path}", False
 
         if tool_name in ("get_disk_usage", "list_processes", "list_ports", "list_users"):
-            return "low", f"查询类操作: {tool_name}", False
+            risk_level = "low"
+            risk_level = cls._adjust_risk_by_env(risk_level, tool_name)
+            return risk_level, f"查询类操作: {tool_name}", False
 
-        return "medium", f"未知工具调用: {tool_name}", True
+        risk_level = "medium"
+        risk_level = cls._adjust_risk_by_env(risk_level, tool_name)
+        return risk_level, f"未知工具调用: {tool_name}", True
 
     @classmethod
     def get_risk_level_number(cls, risk_level: str) -> int:

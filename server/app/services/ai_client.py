@@ -1,4 +1,6 @@
 import json
+import os
+import subprocess
 from typing import Dict, Optional, Any, List
 from app.config import settings
 
@@ -6,6 +8,45 @@ try:
     from openai import AsyncOpenAI
 except ImportError:
     AsyncOpenAI = None
+
+
+def _get_env_context() -> str:
+    """Get real-time environment metrics for system prompt injection."""
+    context_parts = []
+
+    # Disk usage
+    try:
+        result = subprocess.run(["df", "-h", "/"], capture_output=True, text=True, timeout=5)
+        lines = result.stdout.strip().split("\n")
+        if len(lines) >= 2:
+            parts = lines[1].split()
+            if len(parts) >= 5:
+                context_parts.append(f"根磁盘使用率: {parts[4]}")
+    except Exception:
+        pass
+
+    # Load average
+    try:
+        with open("/proc/loadavg", "r") as f:
+            load = f.read().strip().split()[0]
+            context_parts.append(f"系统负载: {load}")
+    except Exception:
+        pass
+
+    # Current user
+    user = os.environ.get("USER", os.environ.get("USERNAME", "unknown"))
+    context_parts.append(f"当前用户: {user}")
+
+    # Sudo status
+    try:
+        result = subprocess.run(["sudo", "-n", "true"], capture_output=True, timeout=5)
+        sudo = "有" if result.returncode == 0 else "无"
+        context_parts.append(f"免密sudo: {sudo}")
+    except Exception:
+        pass
+
+    return "\n".join(context_parts)
+
 
 TOOLS: List[Dict[str, Any]] = [
     {
@@ -135,6 +176,9 @@ TOOLS: List[Dict[str, Any]] = [
 
 SYSTEM_PROMPT_WITH_TOOLS = """你是 Kimi，由月之暗面（Moonshot AI）开发的大语言模型。你当前的角色是一个 Linux 服务器智能管理助手，可以调用系统工具来帮助用户完成管理任务。
 
+当前系统环境:
+{env_context}
+
 可用工具包括：
 - get_disk_usage: 查看磁盘使用情况
 - search_files: 搜索文件或目录
@@ -152,7 +196,7 @@ SYSTEM_PROMPT_WITH_TOOLS = """你是 Kimi，由月之暗面（Moonshot AI）开�
 5. 对于文件搜索类请求，请尽可能给出准确的 path 和 name_pattern
 6. 对于路径中包含 ~ 的请求，请将其解析为 /home/ubuntu 或 /home/<用户名>
 7. 如果用户的请求涉及多个步骤，按顺序调用所需工具
-8. 如果用户请求不在工具能力范围内，请直接说明"该功能暂不支持"""
+8. 如果用户请求不在工具能力范围内，请直接说明"该功能暂不支持" """
 
 
 class AIClient:
@@ -187,8 +231,20 @@ class AIClient:
         if session_id not in self.conversations:
             self.conversations[session_id] = []
 
+        # Load persisted session context from dialogue_manager
+        session_context = {}
+        try:
+            from app.services.dialogue_manager import dialogue_manager
+            session_context = await dialogue_manager.get_session_context(session_id)
+        except Exception:
+            pass
+
         messages = []
-        sp = system_prompt or SYSTEM_PROMPT_WITH_TOOLS
+        sp = system_prompt or SYSTEM_PROMPT_WITH_TOOLS.format(env_context=_get_env_context())
+        # Append session context to system prompt if available
+        if session_context:
+            ctx_str = json.dumps(session_context, ensure_ascii=False)
+            sp += f"\n\n会话上下文: {ctx_str}"
         messages.append({"role": "system", "content": sp})
         messages.extend(self.conversations[session_id][-10:])
         messages.append({"role": "user", "content": user_message})
@@ -216,9 +272,6 @@ class AIClient:
                         "name": tc.function.name,
                         "arguments": args
                     })
-                # Do NOT append the user message yet; the caller will add the
-                # complete exchange (user + assistant explanation) after tool
-                # execution via add_exchange().
                 return {"type": "tool_calls", "tool_calls": tool_calls}
 
             response_text = msg.content or ""

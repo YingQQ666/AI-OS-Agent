@@ -160,7 +160,7 @@ async def create_user(
     current_user: User = Depends(get_current_user)
 ) -> Dict[str, Any]:
     """Create a new user"""
-    risk_level, description, requires_confirm = safety_monitor.analyze_command(f"useradd {username}")
+    risk_level, description, requires_confirm = safety_monitor.analyze_tool_call("create_user", {"username": username})
     blocked = safety_monitor.is_blocked(risk_level)
     decision_text = safety_monitor.explain_decision(
         risk_level=risk_level,
@@ -213,7 +213,7 @@ async def delete_user(
     current_user: User = Depends(get_current_user)
 ) -> Dict[str, Any]:
     """Delete a user"""
-    risk_level, description, requires_confirm = safety_monitor.analyze_command(f"userdel {username}")
+    risk_level, description, requires_confirm = safety_monitor.analyze_tool_call("delete_user", {"username": username})
     blocked = safety_monitor.is_blocked(risk_level)
     decision_text = safety_monitor.explain_decision(
         risk_level=risk_level,

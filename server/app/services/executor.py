@@ -6,9 +6,9 @@ from typing import Dict, Optional, Tuple
 
 
 class CommandExecutor:
-    """Execute system commands safely"""
+    """Execute system commands safely with environment validation"""
 
-    SAFE_SEARCH_ROOTS = ("/home", "/tmp", "/var/log", "/opt")
+    SAFE_SEARCH_ROOTS = ("/home", "/tmp", "/var/log", "/opt", "/workspace")
     FORBIDDEN_ROOTS = ("/", "/boot", "/dev", "/etc", "/proc", "/root", "/sys")
     MAX_FILE_RESULTS = 100
     MAX_SEARCH_DEPTH = 8
@@ -30,6 +30,49 @@ class CommandExecutor:
             timeout=timeout,
             input=input_text
         )
+
+    @classmethod
+    def _get_disk_usage_percent(cls) -> Optional[int]:
+        """Get root disk usage percentage."""
+        try:
+            result = subprocess.run(["df", "/"], capture_output=True, text=True, timeout=5)
+            lines = result.stdout.strip().split("\n")
+            if len(lines) >= 2:
+                parts = lines[1].split()
+                if len(parts) >= 5:
+                    return int(parts[4].replace("%", ""))
+        except Exception:
+            pass
+        return None
+
+    @classmethod
+    def _get_load_average(cls) -> Optional[float]:
+        """Get 1-minute load average."""
+        try:
+            with open("/proc/loadavg", "r") as f:
+                return float(f.read().strip().split()[0])
+        except Exception:
+            pass
+        return None
+
+    @classmethod
+    def _check_env_preconditions(cls, tool_name: str) -> Tuple[bool, str]:
+        """Check environment preconditions before executing a tool.
+        Returns (ok, error_message).
+        """
+        disk_usage = cls._get_disk_usage_percent()
+        if disk_usage is not None and disk_usage > 95:
+            # Disk critically full - block file-modifying operations
+            if tool_name in ("create_user", "delete_user"):
+                return False, f"磁盘使用率过高 ({disk_usage}%)，为避免系统不稳定，已阻止该操作"
+
+        load = cls._get_load_average()
+        if load is not None and load > 20:
+            # System severely overloaded
+            if tool_name in ("search_files", "list_processes"):
+                return False, f"系统负载过高 ({load})，请稍后再试"
+
+        return True, ""
 
     @classmethod
     def _is_safe_search_path(cls, path: str) -> bool:
@@ -55,6 +98,11 @@ class CommandExecutor:
     @classmethod
     def dispatch_tool(cls, tool_name: str, params: Dict) -> Dict:
         """Dispatch a tool call to the corresponding executor method."""
+        # Pre-execution environment validation
+        ok, error_msg = cls._check_env_preconditions(tool_name)
+        if not ok:
+            return {"tool_name": tool_name, "success": False, "error": error_msg}
+
         if tool_name == "get_disk_usage":
             return {"tool_name": tool_name, **cls.execute_disk_check()}
 

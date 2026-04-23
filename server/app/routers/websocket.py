@@ -1,6 +1,7 @@
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from typing import Dict, Optional
 import json
+import re
 import uuid
 from datetime import datetime
 from app.services.ai_client import ai_client
@@ -34,7 +35,11 @@ class ConnectionManager:
 
     async def send_message(self, session_id: str, message: dict):
         if session_id in self.active_connections:
-            await self.active_connections[session_id].send_json(message)
+            try:
+                await self.active_connections[session_id].send_json(message)
+            except Exception:
+                # Client disconnected, clean up
+                self.disconnect(session_id)
 
     async def broadcast(self, message: dict):
         for connection in self.active_connections.values():
@@ -122,7 +127,16 @@ async def websocket_chat(websocket: WebSocket, token: str = "", session_id: Opti
             content = message_data.get("content", "")
 
             if msg_type == "chat":
-                await handle_chat_message(ws_session_id, user.id, content)
+                try:
+                    await handle_chat_message(ws_session_id, user.id, content)
+                except Exception as e:
+                    import traceback
+                    traceback.print_exc()
+                    await manager.send_message(ws_session_id, {
+                        "type": "error",
+                        "content": f"处理消息时出错: {str(e)}",
+                        "timestamp": datetime.utcnow().isoformat()
+                    })
             elif msg_type == "confirm":
                 await handle_confirmation(ws_session_id, user.id, message_data)
             elif msg_type == "ping":
