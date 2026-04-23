@@ -1,10 +1,11 @@
-"""Simple chat window for Linux using tkinter."""
+"""Modern chat window for Linux/Windows using tkinter with bubble messages and themes."""
 
 import tkinter as tk
 import os
 import io
 import base64
-from tkinter import scrolledtext, END
+import platform
+from tkinter import scrolledtext, END, messagebox
 
 
 try:
@@ -15,132 +16,236 @@ except ImportError:
 
 
 DEBUG_UI = os.environ.get('HACKATHON_DEBUG_UI', '0') == '1'
+SYSTEM = platform.system()  # 'Linux', 'Windows', 'Darwin'
+
+
+# Theme definitions
+THEMES = {
+    "light": {
+        "bg": "#F0F2F5",
+        "chat_bg": "#FFFFFF",
+        "user_bubble": "#DCF8C6",
+        "ai_bubble": "#E8E8E8",
+        "user_text": "#000000",
+        "ai_text": "#000000",
+        "input_bg": "#FFFFFF",
+        "input_border": "#CCCCCC",
+        "title_bg": "#4A90E2",
+        "title_text": "#FFFFFF",
+        "button_bg": "#4A90E2",
+        "button_text": "#FFFFFF",
+        "timestamp": "#999999",
+        "scrollbar": "#CCCCCC",
+    },
+    "dark": {
+        "bg": "#1E1E1E",
+        "chat_bg": "#252526",
+        "user_bubble": "#0E639C",
+        "ai_bubble": "#3C3C3C",
+        "user_text": "#FFFFFF",
+        "ai_text": "#D4D4D4",
+        "input_bg": "#3C3C3C",
+        "input_border": "#555555",
+        "title_bg": "#007ACC",
+        "title_text": "#FFFFFF",
+        "button_bg": "#0E639C",
+        "button_text": "#FFFFFF",
+        "timestamp": "#808080",
+        "scrollbar": "#424242",
+    }
+}
 
 
 class ChatWindow:
-    """Simple chat window with image paste support."""
+    """Modern chat window with bubble messages, themes, and image paste support."""
 
-    def __init__(self, on_send=None, on_close=None, host_window=None):
+    def __init__(self, on_send=None, on_close=None, host_window=None, theme="light"):
         self.on_send = on_send
         self.on_close = on_close
         self.host_window = host_window
         self.root = None
         self.input_entry = None
-        self.chat_area = None
-        self.pending_images = []  # List of base64 encoded images
+        self.chat_canvas = None
+        self.chat_frame = None
+        self.pending_images = []
+        self.theme = theme
+        self.colors = THEMES[theme]
+        self.image_refs = []  # Keep references to prevent GC
+        self.typing_label = None
 
     def create_window(self):
         """Create the chat window."""
         if DEBUG_UI:
             print('[UI] create_window: start', flush=True)
         if self.host_window is not None:
-            if DEBUG_UI:
-                print('[UI] create_window: reuse host window', flush=True)
             self.root = self.host_window
             for child in self.root.winfo_children():
                 child.destroy()
         else:
-            if DEBUG_UI:
-                print('[UI] create_window: create new toplevel', flush=True)
             self.root = tk.Toplevel()
             self.root.deiconify()
 
-        if DEBUG_UI:
-            print('[UI] create_window: configure window meta', flush=True)
-        self.root.title('Hackathon Agent - Linux 客户端')
-        self.root.geometry('500x600')
+        self.root.title('Hackathon Agent')
+        self.root.geometry('600x700')
+        self.root.configure(bg=self.colors["bg"])
         self.root.protocol('WM_DELETE_WINDOW', self.hide)
 
         # Title bar
-        title = tk.Label(self.root, text='Hackathon Agent', font=('Arial', 14, 'bold'), bg='#4A90E2', fg='white', pady=10)
-        title.pack(fill=tk.X)
-        if DEBUG_UI:
-            print('[UI] create_window: title ready', flush=True)
-
-        # Chat area
-        self.chat_area = scrolledtext.ScrolledText(
-            self.root,
-            wrap=tk.WORD,
-            font=('Arial', 11),
-            bg='#F5F5F5',
-            state='disabled'
+        title_frame = tk.Frame(self.root, bg=self.colors["title_bg"], height=50)
+        title_frame.pack(fill=tk.X)
+        title_frame.pack_propagate(False)
+        title = tk.Label(
+            title_frame,
+            text='🤖 Hackathon Agent',
+            font=('Microsoft YaHei', 14, 'bold'),
+            bg=self.colors["title_bg"],
+            fg=self.colors["title_text"]
         )
-        self.chat_area.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
-        if DEBUG_UI:
-            print('[UI] create_window: chat area ready', flush=True)
+        title.pack(side=tk.LEFT, padx=15, pady=10)
 
-        # Pending images label
-        self.images_label = tk.Label(self.root, text='', font=('Arial', 9), fg='#666666', bg='#F5F5F5')
-        self.images_label.pack(fill=tk.X, padx=10, pady=(0, 0))
+        # Theme toggle
+        theme_btn = tk.Label(
+            title_frame,
+            text='🌙' if self.theme == 'light' else '☀️',
+            font=('Arial', 12),
+            bg=self.colors["title_bg"],
+            fg=self.colors["title_text"],
+            cursor='hand2'
+        )
+        theme_btn.pack(side=tk.RIGHT, padx=15, pady=10)
+        theme_btn.bind('<Button-1>', lambda e: self._toggle_theme())
+
+        # Chat canvas with scrollbar
+        canvas_frame = tk.Frame(self.root, bg=self.colors["bg"])
+        canvas_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=(10, 0))
+
+        self.chat_canvas = tk.Canvas(
+            canvas_frame,
+            bg=self.colors["chat_bg"],
+            highlightthickness=0
+        )
+        scrollbar = tk.Scrollbar(canvas_frame, command=self.chat_canvas.yview)
+        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+        self.chat_canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        self.chat_canvas.configure(yscrollcommand=scrollbar.set)
+
+        self.chat_frame = tk.Frame(self.chat_canvas, bg=self.colors["chat_bg"])
+        self.chat_canvas.create_window((0, 0), window=self.chat_frame, anchor='nw', width=580)
+        self.chat_frame.bind('<Configure>', lambda e: self.chat_canvas.configure(
+            scrollregion=self.chat_canvas.bbox('all')
+        ))
+
+        # Pending images area
+        self.images_frame = tk.Frame(self.root, bg=self.colors["bg"])
+        self.images_frame.pack(fill=tk.X, padx=10, pady=(5, 0))
 
         # Input area
-        input_frame = tk.Frame(self.root)
-        input_frame.pack(fill=tk.X, padx=10, pady=10)
+        input_outer = tk.Frame(self.root, bg=self.colors["bg"])
+        input_outer.pack(fill=tk.X, padx=10, pady=10)
 
-        self.input_entry = tk.Entry(input_frame, font=('Arial', 12))
-        self.input_entry.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        input_container = tk.Frame(
+            input_outer,
+            bg=self.colors["input_bg"],
+            highlightbackground=self.colors["input_border"],
+            highlightthickness=1
+        )
+        input_container.pack(fill=tk.X, expand=True)
+
+        self.input_entry = tk.Entry(
+            input_container,
+            font=('Microsoft YaHei', 12),
+            bg=self.colors["input_bg"],
+            fg=self.colors["user_text"] if self.theme == 'light' else self.colors["ai_text"],
+            relief=tk.FLAT,
+            bd=0
+        )
+        self.input_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=10, pady=8)
         self.input_entry.bind('<Return>', lambda e: self.send_message())
-        # Bind Ctrl+V for image paste
         self.input_entry.bind('<Control-v>', self._on_paste)
 
-        send_btn = tk.Button(input_frame, text='发送', command=self.send_message, bg='#4A90E2', fg='white', padx=15)
-        send_btn.pack(side=tk.RIGHT, padx=(10, 0))
+        send_btn = tk.Button(
+            input_container,
+            text='➤',
+            font=('Arial', 14),
+            command=self.send_message,
+            bg=self.colors["button_bg"],
+            fg=self.colors["button_text"],
+            relief=tk.FLAT,
+            padx=15,
+            cursor='hand2'
+        )
+        send_btn.pack(side=tk.RIGHT, padx=(5, 5), pady=5)
 
-        # Clear images button
-        clear_img_btn = tk.Button(input_frame, text='清除图片', command=self._clear_images, bg='#999999', fg='white', padx=10)
-        clear_img_btn.pack(side=tk.RIGHT, padx=(5, 0))
+        # Status label
+        self.status_label = tk.Label(
+            self.root,
+            text='',
+            font=('Arial', 9),
+            fg=self.colors["timestamp"],
+            bg=self.colors["bg"]
+        )
+        self.status_label.pack(fill=tk.X, padx=10, pady=(0, 5))
 
-        if DEBUG_UI:
-            print('[UI] create_window: input area ready', flush=True)
+        self.add_message('Agent', '你好！我是 Hackathon Agent。有什么可以帮助你的吗？', is_user=False)
 
-        self.add_message('Agent: 你好！我是 Hackathon Agent。有什么可以帮助你的吗？\n', is_user=False)
-        if DEBUG_UI:
-            print('[UI] create_window: done', flush=True)
+    def _toggle_theme(self):
+        """Toggle between light and dark themes."""
+        self.theme = 'dark' if self.theme == 'light' else 'light'
+        self.colors = THEMES[self.theme]
+        # Recreate window with new theme
+        self.create_window()
 
     def _on_paste(self, event):
         """Handle Ctrl+V paste event. Detect images in clipboard."""
         if not PIL_AVAILABLE:
-            return  # Let default paste handle text
+            self._show_status('PIL not available, cannot paste images')
+            return None
 
         try:
-            # Try to get image from clipboard
             image = self._get_clipboard_image()
             if image:
                 self._add_pending_image(image)
-                return 'break'  # Prevent default text paste
+                return 'break'
         except Exception as e:
             if DEBUG_UI:
                 print(f'[UI] paste error: {e}', flush=True)
+            self._show_status(f'粘贴失败: {e}')
 
-        # If no image, let default paste handle it
         return None
 
     def _get_clipboard_image(self):
-        """Try to get image from system clipboard."""
-        try:
-            # Try tkinter clipboard image first
-            self.root.clipboard_clear()
-            self.root.update()
-            # Check if clipboard has image data
-            import subprocess
-            # Try xclip for image data
-            result = subprocess.run(
-                ['xclip', '-selection', 'clipboard', '-t', 'image/png', '-o'],
-                capture_output=True, timeout=2
-            )
-            if result.returncode == 0 and result.stdout:
-                return Image.open(io.BytesIO(result.stdout))
-        except Exception:
-            pass
+        """Try to get image from system clipboard. Cross-platform."""
+        # Method 1: PIL ImageGrab (Windows primary, Linux with gnome-screenshot)
+        if PIL_AVAILABLE:
+            try:
+                from PIL import ImageGrab
+                img = ImageGrab.grabclipboard()
+                if img is not None:
+                    return img
+            except Exception:
+                pass
 
+        # Method 2: xclip on Linux
+        if SYSTEM == 'Linux':
+            for fmt in ['image/png', 'image/jpeg', 'image/bmp', 'image/webp']:
+                try:
+                    result = subprocess.run(
+                        ['xclip', '-selection', 'clipboard', '-t', fmt, '-o'],
+                        capture_output=True, timeout=2
+                    )
+                    if result.returncode == 0 and result.stdout:
+                        return Image.open(io.BytesIO(result.stdout))
+                except Exception:
+                    continue
+
+        # Method 3: tkinter clipboard (text only, but try anyway)
         try:
-            # Try image/jpeg
-            result = subprocess.run(
-                ['xclip', '-selection', 'clipboard', '-t', 'image/jpeg', '-o'],
-                capture_output=True, timeout=2
-            )
-            if result.returncode == 0 and result.stdout:
-                return Image.open(io.BytesIO(result.stdout))
+            data = self.root.clipboard_get()
+            # If it's a file path to an image, try to open it
+            if isinstance(data, str) and os.path.isfile(data):
+                ext = os.path.splitext(data)[1].lower()
+                if ext in ('.png', '.jpg', '.jpeg', '.bmp', '.webp', '.gif'):
+                    return Image.open(data)
         except Exception:
             pass
 
@@ -148,39 +253,68 @@ class ChatWindow:
 
     def _add_pending_image(self, image):
         """Add an image to pending list and show thumbnail."""
-        # Resize for display thumbnail
-        thumb = image.copy()
-        thumb.thumbnail((80, 80))
-        photo = ImageTk.PhotoImage(thumb)
+        # Resize for storage (max 1920 width to keep size reasonable)
+        max_size = (1920, 1920)
+        if image.width > max_size[0] or image.height > max_size[1]:
+            image.thumbnail(max_size)
 
         # Store base64 of original image
         buf = io.BytesIO()
-        # Convert to PNG for consistency
         if image.mode in ('RGBA', 'P'):
             image = image.convert('RGBA')
         image.save(buf, format='PNG')
         b64 = base64.b64encode(buf.getvalue()).decode('utf-8')
         self.pending_images.append(b64)
 
-        # Show thumbnail in chat area
-        self.chat_area.config(state='normal')
-        self.chat_area.insert(END, '[图片已粘贴]\n')
-        self.chat_area.config(state='disabled')
-        self.chat_area.see(END)
+        # Show thumbnail
+        thumb = image.copy()
+        thumb.thumbnail((60, 60))
+        photo = ImageTk.PhotoImage(thumb)
+        self.image_refs.append(photo)
 
-        self._update_images_label()
+        thumb_label = tk.Label(
+            self.images_frame,
+            image=photo,
+            bg=self.colors["bg"],
+            cursor='hand2'
+        )
+        thumb_label.pack(side=tk.LEFT, padx=(0, 5))
+        thumb_label.bind('<Button-1>', lambda e, img=image: self._show_image_preview(img))
 
-    def _update_images_label(self):
-        """Update the pending images label."""
-        if self.pending_images:
-            self.images_label.config(text=f'待发送图片: {len(self.pending_images)} 张')
-        else:
-            self.images_label.config(text='')
+        self._show_status(f'已粘贴 {len(self.pending_images)} 张图片，按发送上传')
+
+    def _show_image_preview(self, image):
+        """Show full-size image preview in a popup."""
+        preview = tk.Toplevel(self.root)
+        preview.title('图片预览')
+
+        # Scale to fit screen but keep aspect ratio
+        screen_w = self.root.winfo_screenwidth()
+        screen_h = self.root.winfo_screenheight()
+        max_w, max_h = int(screen_w * 0.8), int(screen_h * 0.8)
+
+        img_copy = image.copy()
+        if img_copy.width > max_w or img_copy.height > max_h:
+            img_copy.thumbnail((max_w, max_h))
+
+        photo = ImageTk.PhotoImage(img_copy)
+        self.image_refs.append(photo)
+
+        label = tk.Label(preview, image=photo)
+        label.pack()
+        preview.transient(self.root)
+        preview.grab_set()
 
     def _clear_images(self):
         """Clear pending images."""
         self.pending_images.clear()
-        self._update_images_label()
+        for child in self.images_frame.winfo_children():
+            child.destroy()
+        self._show_status('')
+
+    def _show_status(self, text):
+        """Show status text."""
+        self.status_label.config(text=text)
 
     def send_message(self):
         """Send message with any pending images."""
@@ -188,24 +322,114 @@ class ChatWindow:
         if not msg and not self.pending_images:
             return
 
-        display_msg = f'你: {msg}\n' if msg else '你: [图片]\n'
-        self.add_message(display_msg, is_user=True)
+        display_text = msg if msg else '[图片]'
+        self.add_message('你', display_text, is_user=True, images=self.pending_images.copy())
         self.input_entry.delete(0, END)
 
-        # Include images in send callback
         images = self.pending_images.copy()
         self.pending_images.clear()
-        self._update_images_label()
+        self.images_frame.destroy()
+        self.images_frame = tk.Frame(self.root, bg=self.colors["bg"])
+        self.images_frame.pack(fill=tk.X, padx=10, pady=(5, 0))
+        self._show_status('')
 
         if self.on_send:
             self.on_send(msg, images)
 
-    def add_message(self, message, is_user=True):
-        """Add message to chat area."""
-        self.chat_area.config(state='normal')
-        self.chat_area.insert(END, message)
-        self.chat_area.config(state='disabled')
-        self.chat_area.see(END)
+    def add_message(self, sender, text, is_user=True, images=None):
+        """Add a bubble message to chat area."""
+        msg_frame = tk.Frame(self.chat_frame, bg=self.colors["chat_bg"])
+        msg_frame.pack(fill=tk.X, padx=10, pady=5)
+
+        # Avatar
+        avatar_text = '👤' if is_user else '🤖'
+        avatar = tk.Label(
+            msg_frame,
+            text=avatar_text,
+            font=('Arial', 16),
+            bg=self.colors["chat_bg"]
+        )
+
+        # Bubble
+        bubble_color = self.colors["user_bubble"] if is_user else self.colors["ai_bubble"]
+        text_color = self.colors["user_text"] if is_user else self.colors["ai_text"]
+
+        bubble_frame = tk.Frame(msg_frame, bg=bubble_color, padx=12, pady=8)
+
+        # Sender name
+        name_label = tk.Label(
+            bubble_frame,
+            text=sender,
+            font=('Microsoft YaHei', 9, 'bold'),
+            bg=bubble_color,
+            fg=text_color
+        )
+        name_label.pack(anchor='w')
+
+        # Message text
+        text_label = tk.Label(
+            bubble_frame,
+            text=text,
+            font=('Microsoft YaHei', 11),
+            bg=bubble_color,
+            fg=text_color,
+            wraplength=400,
+            justify=tk.LEFT
+        )
+        text_label.pack(anchor='w', pady=(2, 0))
+
+        # Images
+        if images and PIL_AVAILABLE:
+            for img_b64 in images:
+                try:
+                    img_data = base64.b64decode(img_b64)
+                    img = Image.open(io.BytesIO(img_data))
+                    thumb = img.copy()
+                    thumb.thumbnail((200, 200))
+                    photo = ImageTk.PhotoImage(thumb)
+                    self.image_refs.append(photo)
+
+                    img_label = tk.Label(bubble_frame, image=photo, bg=bubble_color, cursor='hand2')
+                    img_label.pack(anchor='w', pady=(5, 0))
+                    img_label.bind('<Button-1>', lambda e, image=img: self._show_image_preview(image))
+                except Exception:
+                    pass
+
+        # Layout
+        if is_user:
+            avatar.pack(side=tk.RIGHT, padx=(5, 0))
+            bubble_frame.pack(side=tk.RIGHT)
+            msg_frame.pack_configure(anchor='e')
+        else:
+            avatar.pack(side=tk.LEFT, padx=(0, 5))
+            bubble_frame.pack(side=tk.LEFT)
+            msg_frame.pack_configure(anchor='w')
+
+        # Scroll to bottom
+        self.chat_canvas.update_idletasks()
+        self.chat_canvas.yview_moveto(1.0)
+
+    def show_typing(self):
+        """Show typing indicator."""
+        if self.typing_label:
+            self.hide_typing()
+
+        self.typing_label = tk.Label(
+            self.chat_frame,
+            text='🤖 Agent 正在输入...',
+            font=('Microsoft YaHei', 10, 'italic'),
+            fg=self.colors["timestamp"],
+            bg=self.colors["chat_bg"]
+        )
+        self.typing_label.pack(anchor='w', padx=10, pady=5)
+        self.chat_canvas.update_idletasks()
+        self.chat_canvas.yview_moveto(1.0)
+
+    def hide_typing(self):
+        """Hide typing indicator."""
+        if self.typing_label:
+            self.typing_label.destroy()
+            self.typing_label = None
 
     def show(self):
         """Show the window."""
