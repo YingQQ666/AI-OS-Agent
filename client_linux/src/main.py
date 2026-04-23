@@ -145,15 +145,15 @@ class HackathonAgentApp:
             except Exception:
                 pass
 
-    def handle_send(self, message: str):
-        """Handle message send."""
+    def handle_send(self, message: str, images: list = None):
+        """Handle message send with optional images."""
         if self.ws_client and self.ws_client.connected:
-            asyncio.run_coroutine_threadsafe(self.ws_client.send(message), self.loop)
+            asyncio.run_coroutine_threadsafe(self.ws_client.send(message, images), self.loop)
             return
 
-        self._handle_send_http(message)
+        self._handle_send_http(message, images=images)
 
-    def _handle_send_http(self, message: str, confirmed: bool = False):
+    def _handle_send_http(self, message: str, confirmed: bool = False, images: list = None):
         """Fallback HTTP execution when websocket is unavailable."""
         try:
             result = self.http_client.api_post('/api/execute', {'command': message, 'confirmed': confirmed})

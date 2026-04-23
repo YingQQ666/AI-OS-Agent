@@ -216,9 +216,13 @@ class AIClient:
         self,
         session_id: str,
         user_message: str,
-        system_prompt: Optional[str] = None
+        system_prompt: Optional[str] = None,
+        images: Optional[List[str]] = None
     ) -> Dict[str, Any]:
         """Process user message with tool-calling support.
+
+        Args:
+            images: Optional list of base64-encoded image strings.
 
         Returns one of:
         - {"type": "tool_calls", "tool_calls": [...]}
@@ -247,7 +251,19 @@ class AIClient:
             sp += f"\n\n会话上下文: {ctx_str}"
         messages.append({"role": "system", "content": sp})
         messages.extend(self.conversations[session_id][-10:])
-        messages.append({"role": "user", "content": user_message})
+
+        # Build multimodal user message if images provided
+        if images:
+            content_parts = []
+            for img_b64 in images:
+                content_parts.append({
+                    "type": "image_url",
+                    "image_url": {"url": f"data:image/png;base64,{img_b64}"}
+                })
+            content_parts.append({"type": "text", "text": user_message})
+            messages.append({"role": "user", "content": content_parts})
+        else:
+            messages.append({"role": "user", "content": user_message})
 
         try:
             client = self._get_client()
@@ -275,6 +291,7 @@ class AIClient:
                 return {"type": "tool_calls", "tool_calls": tool_calls}
 
             response_text = msg.content or ""
+            # Store simplified message in conversation history
             self.conversations[session_id].append(
                 {"role": "user", "content": user_message}
             )

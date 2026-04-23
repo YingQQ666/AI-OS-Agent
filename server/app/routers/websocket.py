@@ -128,7 +128,8 @@ async def websocket_chat(websocket: WebSocket, token: str = "", session_id: Opti
 
             if msg_type == "chat":
                 try:
-                    await handle_chat_message(ws_session_id, user.id, content)
+                    images = message_data.get("images")
+                    await handle_chat_message(ws_session_id, user.id, content, images=images)
                 except Exception as e:
                     import traceback
                     traceback.print_exc()
@@ -155,7 +156,7 @@ async def websocket_chat(websocket: WebSocket, token: str = "", session_id: Opti
         manager.disconnect(ws_session_id)
 
 
-async def handle_chat_message(session_id: str, user_id: int, content: str):
+async def handle_chat_message(session_id: str, user_id: int, content: str, images: list = None):
     """Handle incoming chat message using tool-calling."""
     # Add user message to history
     await dialogue_manager.add_message(session_id, "user", content, user_id)
@@ -183,7 +184,7 @@ async def handle_chat_message(session_id: str, user_id: int, content: str):
     if forced_tool_call:
         ai_result = {"type": "tool_calls", "tool_calls": [forced_tool_call]}
     else:
-        ai_result = await ai_client.process_with_tools(session_id, content)
+        ai_result = await ai_client.process_with_tools(session_id, content, images=images)
 
     if ai_result.get("type") == "error":
         await manager.send_message(session_id, {

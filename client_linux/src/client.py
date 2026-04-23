@@ -105,11 +105,14 @@ class WSClient:
             await self.websocket.close()
             self.websocket = None
 
-    async def send(self, message: str) -> bool:
-        """Send chat message."""
+    async def send(self, message: str, images: list = None) -> bool:
+        """Send chat message with optional images."""
         if not self.connected or not self.websocket:
             return False
-        await self.websocket.send(json.dumps({'type': 'chat', 'content': message}))
+        payload = {'type': 'chat', 'content': message}
+        if images:
+            payload['images'] = images
+        await self.websocket.send(json.dumps(payload))
         return True
 
     async def send_confirm(self, command: str, confirmed: bool) -> bool:
