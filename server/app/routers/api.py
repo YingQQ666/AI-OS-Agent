@@ -413,7 +413,8 @@ async def execute_command(
             explanation = await ai_client.explain_result(
                 command_display,
                 output,
-                is_error=not success
+                is_error=not success,
+                session_id=http_session
             )
 
         await _log_risk_if_needed(

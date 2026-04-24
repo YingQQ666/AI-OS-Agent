@@ -282,7 +282,8 @@ async def handle_command_request(session_id: str, user_id: int, natural_language
     explanation = await ai_client.explain_result(
         command,
         output,
-        is_error=not success
+        is_error=not success,
+        session_id=session_id
     )
 
     await manager.send_message(session_id, {
@@ -401,7 +402,8 @@ async def handle_tool_request(session_id: str, user_id: int, natural_language: s
         explanation = await ai_client.explain_result(
             command_display,
             output,
-            is_error=not success
+            is_error=not success,
+            session_id=session_id
         )
 
     await manager.send_message(session_id, {
@@ -513,7 +515,7 @@ async def handle_confirmation(session_id: str, user_id: int, data: dict):
                 output = "\n".join(str(item) for item in raw_output)
         else:
             output = str(raw_output)
-        explanation = await ai_client.explain_result(command, output, is_error=not success)
+        explanation = await ai_client.explain_result(command, output, is_error=not success, session_id=session_id)
 
         await manager.send_message(session_id, {
             "type": "command_result", "success": success, "command": command,

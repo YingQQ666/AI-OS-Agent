@@ -416,13 +416,30 @@ class AIClient:
         self,
         command: str,
         result: str,
-        is_error: bool = False
+        is_error: bool = False,
+        session_id: Optional[str] = None
     ) -> str:
         # Truncate very long results to avoid token limits
         max_result_len = 800
         display_result = result if len(result) <= max_result_len else result[:max_result_len] + "\n... (结果已截断)"
 
-        prompt = f"你是一位Linux系统管理员。请根据以下命令执行结果，用通俗易懂的中文回答用户。\n\n重要规则：\n1. 如果结果是列表（如用户名单、进程列表、端口列表、文件列表），你必须直接列出具体名称，最多列10个。禁止说'包括系统用户和普通用户'这种废话。\n2. 如果结果是状态类（如磁盘、内存、负载），总结关键数字和状态。\n3. 不要重复原始数据的每一行格式，但列表必须给出具体名称。\n\n命令: {command}\n执行结果:\n{display_result}\n\n请直接回答："
+        # Build conversation context if session_id provided
+        context_str = ""
+        if session_id and session_id in self.conversations:
+            history = self.conversations[session_id][-6:]  # Last 3 exchanges
+            if history:
+                context_parts = []
+                for msg in history:
+                    role = "用户" if msg["role"] == "user" else "助手"
+                    content = msg["content"][:150] + "..." if len(msg["content"]) > 150 else msg["content"]
+                    context_parts.append(f"{role}: {content}")
+                context_str = "\n".join(context_parts)
+
+        prompt = f"你是一位Linux系统管理员。请根据以下命令执行结果，用通俗易懂的中文回答用户。"
+        if context_str:
+            prompt += f"\n\n最近对话上下文：\n{context_str}"
+        prompt += f"\n\n当前命令: {command}\n执行结果:\n{display_result}\n\n请结合上下文回答（不要重复原始数据，列表类给出具体名称）："
+
         if is_error:
             prompt = f"你是一位Linux系统管理员。请解释以下命令为什么执行失败，用通俗易懂的中文回答。\n\n命令: {command}\n错误信息:\n{display_result}\n\n请直接给出解释。"
 
@@ -438,7 +455,7 @@ class AIClient:
                 model="kimi-k2.6",
                 max_tokens=512,
                 messages=[
-                    {"role": "system", "content": "你是一个Linux系统管理员助手，擅长用简短的中文解释命令执行结果。"},
+                    {"role": "system", "content": "你是一个Linux系统管理员助手，擅长用简短的中文解释命令执行结果，并能结合对话上下文回答。"},
                     {"role": "user", "content": prompt}
                 ]
             )
