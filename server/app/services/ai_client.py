@@ -420,10 +420,6 @@ class AIClient:
     ) -> str:
         prompt = f"""你是一位专业的 Linux 系统管理员助手。请根据以下命令执行结果，用通俗易懂的中文向用户解释：
 
-1. 这个命令做了什么
-2. 结果意味着什么
-3. 如果有需要注意的地方，请提醒用户
-
 命令: {command}
 结果: {result}
 是否出错: {"是" if is_error else "否"}
@@ -432,12 +428,14 @@ class AIClient:
 - 用自然、口语化的中文回答，不要罗列原始数据
 - 如果结果是表格或列表，请总结关键信息
 - 控制在 200 字以内"""
+        print(f"[DEBUG] prompt length: {len(prompt)}, result length: {len(result)}")
 
         if not self.api_key:
             return f"命令执行{'失败' if is_error else '成功'}：{result}"
 
         try:
             client = self._get_client()
+            print(f"[DEBUG] explain_result calling AI for command: {command[:50]}")
             completion = await client.chat.completions.create(
                 model="kimi-k2.6",
                 max_tokens=512,
@@ -447,10 +445,13 @@ class AIClient:
                 ]
             )
             content = completion.choices[0].message.content
+            print(f"[DEBUG] AI response: {repr(content[:100]) if content else 'EMPTY'}")
             if content and content.strip():
                 return content.strip()
+            print("[DEBUG] AI returned empty content, using fallback")
             return f"命令执行{'失败' if is_error else '成功'}，结果如下：\n{result}"
         except Exception as e:
+            print(f"[DEBUG] explain_result exception: {e}")
             import traceback
             traceback.print_exc()
             return f"命令执行{'失败' if is_error else '成功'}：{result}"
