@@ -422,9 +422,9 @@ class AIClient:
         max_result_len = 800
         display_result = result if len(result) <= max_result_len else result[:max_result_len] + "\n... (结果已截断)"
 
-        prompt = f"你是一位Linux系统管理员。请根据以下命令执行结果，用通俗易懂的中文向用户解释情况。不要罗列原始数据，而是总结关键信息。\n\n命令: {command}\n执行结果:\n{display_result}\n\n请给出解释："
+        prompt = f"你是一位Linux系统管理员。请根据以下命令执行结果，用通俗易懂的中文回答用户。\n\n重要规则：\n1. 如果结果是列表（如用户名单、进程列表、端口列表、文件列表），你必须直接列出具体名称，最多列10个。禁止说'包括系统用户和普通用户'这种废话。\n2. 如果结果是状态类（如磁盘、内存、负载），总结关键数字和状态。\n3. 不要重复原始数据的每一行格式，但列表必须给出具体名称。\n\n命令: {command}\n执行结果:\n{display_result}\n\n请直接回答："
         if is_error:
-            prompt = f"你是一位Linux系统管理员。请解释以下命令为什么执行失败，用通俗易懂的中文回答。\n\n命令: {command}\n错误信息:\n{display_result}\n\n请给出解释："
+            prompt = f"你是一位Linux系统管理员。请解释以下命令为什么执行失败，用通俗易懂的中文回答。\n\n命令: {command}\n错误信息:\n{display_result}\n\n请直接给出解释。"
 
         print(f"[DEBUG] explain_result prompt length: {len(prompt)}, result length: {len(result)}")
 
