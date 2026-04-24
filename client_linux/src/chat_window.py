@@ -389,33 +389,17 @@ class ChatWindow:
         )
         name_label.pack(anchor='w')
 
-        # Message text - use Text widget for better formatting support
-        text_widget = tk.Text(
+        # Message text
+        text_label = tk.Label(
             bubble_frame,
+            text=text,
             font=('Microsoft YaHei', 11),
             bg=bubble_color,
             fg=text_color,
-            wrap=tk.WORD,
-            height=1,
-            width=50,
-            padx=0,
-            pady=0,
-            relief=tk.FLAT,
-            highlightthickness=0
+            wraplength=400,
+            justify=tk.LEFT
         )
-        text_widget.insert(tk.END, text)
-        text_widget.config(state=tk.DISABLED)
-        # Auto-adjust height based on content
-        lines = text.split('\n')
-        estimated_height = min(max(len(lines), 1), 30)
-        for line in lines:
-            if len(line) > 60:
-                estimated_height += len(line) // 60
-        text_widget.config(height=estimated_height)
-        text_widget.pack(anchor='w', pady=(2, 0), fill=tk.X)
-
-        # Make links clickable
-        self._make_links_clickable(text_widget, text, bubble_color)
+        text_label.pack(anchor='w', pady=(2, 0))
 
         # Images
         if images and PIL_AVAILABLE:
