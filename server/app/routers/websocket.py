@@ -1,5 +1,6 @@
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from typing import Dict, Optional
+import asyncio
 import json
 import re
 import uuid
@@ -488,16 +489,62 @@ async def handle_confirmation(session_id: str, user_id: int, data: dict):
         })
         return
 
-    # Detect structured tool call: tool_name({...})
-    tool_match = re.match(r'^(\w+)\((\{.*\})\)$', command)
-    if tool_match:
-        tool_name = tool_match.group(1)
-        try:
-            params = json.loads(tool_match.group(2))
-        except json.JSONDecodeError:
-            params = {}
+    try:
+        # Detect structured tool call: tool_name({...})
+        tool_match = re.match(r'^(\w+)\((\{.*\})\)$', command)
+        if tool_match:
+            tool_name = tool_match.group(1)
+            try:
+                params = json.loads(tool_match.group(2))
+            except json.JSONDecodeError:
+                params = {}
 
-        risk_level, description, _ = safety_monitor.analyze_tool_call(tool_name, params)
+            risk_level, description, _ = safety_monitor.analyze_tool_call(tool_name, params)
+            if safety_monitor.is_blocked(risk_level):
+                decision_text = safety_monitor.explain_decision(
+                    risk_level=risk_level, description=description, blocked=True, requires_confirmation=False
+                )
+                await _persist_ws_command(
+                    user_id=user_id, natural_language=command, command_text=command,
+                    risk_level=risk_level, execution_status="blocked",
+                    execution_result=decision_text, risk_approved=-1,
+                )
+                await manager.send_message(session_id, {
+                    "type": "command_blocked", "content": decision_text,
+                    "risk_level": risk_level, "command": command,
+                    "timestamp": datetime.utcnow().isoformat()
+                })
+                return
+
+            # Run blocking tool execution in thread pool to avoid blocking event loop
+            result = await asyncio.to_thread(command_executor.dispatch_tool, tool_name, params)
+            success = result.get("success", False)
+            raw_output = result.get("raw") or result.get("message") or result.get("error") or result.get("files") or result.get("processes") or result.get("ports") or result.get("users") or result.get("data") or str(result)
+            if isinstance(raw_output, list):
+                if raw_output and isinstance(raw_output[0], dict):
+                    output = "\n".join(json.dumps(item, ensure_ascii=False) for item in raw_output)
+                else:
+                    output = "\n".join(str(item) for item in raw_output)
+            else:
+                output = str(raw_output)
+            explanation = await ai_client.explain_result(command, output, is_error=not success, session_id=session_id)
+
+            await manager.send_message(session_id, {
+                "type": "command_result", "success": success, "command": command,
+                "output": output, "explanation": explanation, "risk_level": risk_level,
+                "timestamp": datetime.utcnow().isoformat()
+            })
+            await _persist_ws_command(
+                user_id=user_id, natural_language=command, command_text=command,
+                risk_level=risk_level, execution_status="executed" if success else "failed",
+                execution_result=output, risk_approved=1,
+            )
+            await dialogue_manager.add_message(session_id, "assistant", explanation, user_id)
+            ai_client.add_exchange(session_id, command, explanation)
+            return
+
+        # Legacy raw-command confirmation path
+        risk_level, description, _ = safety_monitor.analyze_command(command)
         if safety_monitor.is_blocked(risk_level):
             decision_text = safety_monitor.explain_decision(
                 risk_level=risk_level, description=description, blocked=True, requires_confirmation=False
@@ -514,17 +561,8 @@ async def handle_confirmation(session_id: str, user_id: int, data: dict):
             })
             return
 
-        result = command_executor.dispatch_tool(tool_name, params)
-        success = result.get("success", False)
-        raw_output = result.get("raw") or result.get("message") or result.get("error") or result.get("files") or result.get("processes") or result.get("ports") or result.get("users") or result.get("data") or str(result)
-        if isinstance(raw_output, list):
-            if raw_output and isinstance(raw_output[0], dict):
-                output = "\n".join(json.dumps(item, ensure_ascii=False) for item in raw_output)
-            else:
-                output = "\n".join(str(item) for item in raw_output)
-        else:
-            output = str(raw_output)
-        explanation = await ai_client.explain_result(command, output, is_error=not success, session_id=session_id)
+        success, output = command_executor.execute_raw_command(command)
+        explanation = await ai_client.explain_result(command, output, is_error=not success)
 
         await manager.send_message(session_id, {
             "type": "command_result", "success": success, "command": command,
@@ -538,38 +576,11 @@ async def handle_confirmation(session_id: str, user_id: int, data: dict):
         )
         await dialogue_manager.add_message(session_id, "assistant", explanation, user_id)
         ai_client.add_exchange(session_id, command, explanation)
-        return
-
-    # Legacy raw-command confirmation path
-    risk_level, description, _ = safety_monitor.analyze_command(command)
-    if safety_monitor.is_blocked(risk_level):
-        decision_text = safety_monitor.explain_decision(
-            risk_level=risk_level, description=description, blocked=True, requires_confirmation=False
-        )
-        await _persist_ws_command(
-            user_id=user_id, natural_language=command, command_text=command,
-            risk_level=risk_level, execution_status="blocked",
-            execution_result=decision_text, risk_approved=-1,
-        )
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
         await manager.send_message(session_id, {
-            "type": "command_blocked", "content": decision_text,
-            "risk_level": risk_level, "command": command,
+            "type": "error",
+            "content": f"执行命令时出错: {str(e)}",
             "timestamp": datetime.utcnow().isoformat()
         })
-        return
-
-    success, output = command_executor.execute_raw_command(command)
-    explanation = await ai_client.explain_result(command, output, is_error=not success)
-
-    await manager.send_message(session_id, {
-        "type": "command_result", "success": success, "command": command,
-        "output": output, "explanation": explanation, "risk_level": risk_level,
-        "timestamp": datetime.utcnow().isoformat()
-    })
-    await _persist_ws_command(
-        user_id=user_id, natural_language=command, command_text=command,
-        risk_level=risk_level, execution_status="executed" if success else "failed",
-        execution_result=output, risk_approved=1,
-    )
-    await dialogue_manager.add_message(session_id, "assistant", explanation, user_id)
-    ai_client.add_exchange(session_id, command, explanation)
