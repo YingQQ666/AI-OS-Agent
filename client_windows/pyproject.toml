@@ -1,0 +1,15 @@
+[project]
+name = "hackathon-agent-client"
+version = "0.1.0"
+description = "Windows Client for Hackathon Agent"
+requires-python = ">=3.10"
+dependencies = [
+    "httpx>=0.26.0",
+    "websockets>=12.0",
+    "pyjwt>=2.8.0",
+    "pillow>=10.0.0",
+    "pystray>=0.19.4",
+]
+
+[project.scripts]
+hackathon-agent = "src.main:main"
