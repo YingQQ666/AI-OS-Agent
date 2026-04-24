@@ -77,7 +77,7 @@ class LoginWindow:
             highlightcolor='#4A90E2',
             highlightbackground='#E0E0E0'
         )
-        self.server_entry.insert(0, 'http://localhost:8000')
+        self.server_entry.insert(0, 'http://192.168.5.3:8000')
         self.server_entry.pack(fill=tk.X, pady=(5, 15), ipady=5)
 
         # Username
