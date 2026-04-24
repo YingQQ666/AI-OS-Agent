@@ -34,7 +34,10 @@ class HackathonAgentApp:
 
     def _log(self, msg: str):
         """Write debug log to file with flush."""
-        with open('/tmp/login_debug.log', 'a') as f:
+        import tempfile
+        log_dir = tempfile.gettempdir()
+        log_path = os.path.join(log_dir, 'login_debug.log')
+        with open(log_path, 'a', encoding='utf-8') as f:
             f.write(f'{msg}\n')
             f.flush()
 
