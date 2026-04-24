@@ -141,6 +141,10 @@ class HackathonAgentApp:
 
     def handle_send(self, message: str, images: list = None):
         """Handle message send with optional images."""
+        # Immediately show user message in UI
+        display_text = message if message else '[图片]'
+        self.chat_window.add_message('你', display_text, is_user=True)
+
         if self.ws_client and self.ws_client.connected:
             asyncio.run_coroutine_threadsafe(self.ws_client.send(message, images), self.loop)
             return
@@ -213,6 +217,22 @@ class HackathonAgentApp:
                     self.ws_client.send_confirm(command=command, confirmed=approved),
                     self.loop
                 )
+            return
+
+        if msg_type == 'stream':
+            # Streaming text chunk
+            chunk = message.get('content', '')
+            if not hasattr(self, '_stream_buffer'):
+                self._stream_buffer = ''
+            self._stream_buffer += chunk
+            # Update the last agent message or create one
+            self.chat_window.update_last_message(self._stream_buffer)
+            return
+
+        if msg_type == 'stream_end':
+            self.chat_window.hide_typing()
+            if hasattr(self, '_stream_buffer'):
+                del self._stream_buffer
             return
 
         if msg_type == 'command_result':

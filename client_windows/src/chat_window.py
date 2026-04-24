@@ -72,6 +72,7 @@ class ChatWindow:
         self.colors = THEMES[theme]
         self.image_refs = []  # Keep references to prevent GC
         self.typing_label = None
+        self.last_message_widget = None  # Reference for streaming updates
 
     def create_window(self):
         """Create the chat window."""
@@ -401,6 +402,11 @@ class ChatWindow:
         text_widget.config(height=estimated_height)
         text_widget.pack(anchor='w', pady=(2, 0), fill=tk.X)
 
+        # Save reference to last AI message widget for streaming
+        if not is_user:
+            self.last_message_widget = text_widget
+            self.last_message_frame = msg_frame
+
         # Images
         if images and PIL_AVAILABLE:
             for img_b64 in images:
@@ -431,6 +437,26 @@ class ChatWindow:
         # Scroll to bottom
         self.chat_canvas.update_idletasks()
         self.chat_canvas.yview_moveto(1.0)
+
+    def update_last_message(self, text):
+        """Update the last AI message text (for streaming)."""
+        if self.last_message_widget and self.last_message_widget.winfo_exists():
+            self.last_message_widget.config(state=tk.NORMAL)
+            self.last_message_widget.delete('1.0', tk.END)
+            self.last_message_widget.insert(tk.END, text)
+            self.last_message_widget.config(state=tk.DISABLED)
+            # Recalculate height
+            lines = text.split('\n')
+            estimated_height = min(max(len(lines), 1), 30)
+            for line in lines:
+                if len(line) > 50:
+                    estimated_height += len(line) // 50
+            self.last_message_widget.config(height=estimated_height)
+            self.chat_canvas.update_idletasks()
+            self.chat_canvas.yview_moveto(1.0)
+        else:
+            # Fallback: add as new message if no last widget
+            self.add_message('Agent', text, is_user=False)
 
     def show_typing(self):
         """Show typing indicator."""
