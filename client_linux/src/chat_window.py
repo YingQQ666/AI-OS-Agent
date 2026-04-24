@@ -166,7 +166,7 @@ class ChatWindow:
         # Voice input button (placeholder for future multimodal expansion)
         voice_btn = tk.Button(
             input_container,
-            text='Mic',
+            text='语音',
             font=('Arial', 12),
             command=self._on_voice_button,
             bg=self.colors["button_bg"],
@@ -179,7 +179,7 @@ class ChatWindow:
 
         send_btn = tk.Button(
             input_container,
-            text='Send',
+            text='发送',
             font=('Arial', 14),
             command=self.send_message,
             bg=self.colors["button_bg"],

@@ -79,6 +79,17 @@ class HackathonAgentApp:
             self._log('calling create_window')
             self.chat_window.create_window()
             self._log('create_window done')
+
+            # Destroy any stray implicit tk root window to prevent empty window
+            try:
+                import tkinter as tk
+                root = tk._default_root
+                if root and root.winfo_exists() and root != self.chat_window.root:
+                    if not root.winfo_children() or root.winfo_width() < 50:
+                        root.destroy()
+                        self._log('stray root window destroyed')
+            except Exception as e:
+                self._log(f'root cleanup error: {e}')
             self.chat_window.add_message('Agent', f'已连接到 {server_url}', is_user=False)
             self.chat_window.add_message('Agent', '输入自然语言命令来操作Linux系统', is_user=False)
 
