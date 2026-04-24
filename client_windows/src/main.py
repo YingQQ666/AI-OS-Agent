@@ -216,9 +216,8 @@ class HackathonAgentApp:
         if msg_type == 'command_result':
             self.chat_window.hide_typing()
             explanation = message.get('explanation', '命令执行完成')
-            output = message.get('output', '')
-            text = explanation if not output else f'{explanation}\n\n输出:\n{output}'
-            self.chat_window.add_message('Agent', text, is_user=False)
+            # Only show AI explanation, not raw output, to avoid duplication
+            self.chat_window.add_message('Agent', explanation, is_user=False)
             return
 
         if msg_type in ('command_blocked', 'command_cancelled', 'error', 'system', 'ai_response'):

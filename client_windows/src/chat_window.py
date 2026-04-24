@@ -172,20 +172,6 @@ class ChatWindow:
         self.input_entry.bind('<Return>', lambda e: self.send_message())
         self.input_entry.bind('<Control-v>', self._on_paste)
 
-        # Voice input button (placeholder for future multimodal expansion)
-        voice_btn = tk.Button(
-            input_container,
-            text='语音',
-            font=('Arial', 12),
-            command=self._on_voice_button,
-            bg=self.colors["button_bg"],
-            fg=self.colors["button_text"],
-            relief=tk.FLAT,
-            padx=10,
-            cursor='hand2'
-        )
-        voice_btn.pack(side=tk.RIGHT, padx=(0, 0), pady=5)
-
         send_btn = tk.Button(
             input_container,
             text='发送',
@@ -389,18 +375,31 @@ class ChatWindow:
         )
         name_label.pack(anchor='w')
 
-        # Message text with right-click copy menu
-        text_label = tk.Label(
+        # Message text - use Text widget for native selection/copy support
+        text_widget = tk.Text(
             bubble_frame,
-            text=text,
             font=('Microsoft YaHei', 11),
             bg=bubble_color,
             fg=text_color,
-            wraplength=400,
-            justify=tk.LEFT
+            wrap=tk.WORD,
+            height=1,
+            width=50,
+            padx=0,
+            pady=0,
+            relief=tk.FLAT,
+            highlightthickness=0,
+            selectbackground='#4A90E2',
+            selectforeground='white'
         )
-        text_label.pack(anchor='w', pady=(2, 0))
-        self._add_copy_menu(text_label, text)
+        text_widget.insert(tk.END, text)
+        text_widget.config(state=tk.DISABLED)
+        lines = text.split('\n')
+        estimated_height = min(max(len(lines), 1), 30)
+        for line in lines:
+            if len(line) > 50:
+                estimated_height += len(line) // 50
+        text_widget.config(height=estimated_height)
+        text_widget.pack(anchor='w', pady=(2, 0), fill=tk.X)
 
         # Images
         if images and PIL_AVAILABLE:
