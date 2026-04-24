@@ -14,9 +14,14 @@ if %errorlevel% neq 0 (
     exit /b 1
 )
 
-REM Check if .venv exists, if not create it
-if not exist ".venv" (
+REM Check if .venv exists and is valid
+set "VENV_OK=0"
+if exist ".venv\Scripts\python.exe" set "VENV_OK=1"
+if exist ".venv\bin\python.exe" set "VENV_OK=1"
+
+if "%VENV_OK%"=="0" (
     echo [INFO] Creating virtual environment with uv...
+    if exist ".venv" rd /s /q ".venv"
     uv venv
     if %errorlevel% neq 0 (
         echo [ERROR] Failed to create virtual environment
