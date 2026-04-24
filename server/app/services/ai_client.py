@@ -418,17 +418,15 @@ class AIClient:
         result: str,
         is_error: bool = False
     ) -> str:
-        prompt = f"""你是一位专业的 Linux 系统管理员助手。请根据以下命令执行结果，用通俗易懂的中文向用户解释：
+        # Truncate very long results to avoid token limits
+        max_result_len = 800
+        display_result = result if len(result) <= max_result_len else result[:max_result_len] + "\n... (结果已截断)"
 
-命令: {command}
-结果: {result}
-是否出错: {"是" if is_error else "否"}
+        prompt = f"请用一句话总结这个Linux命令的执行结果，用通俗易懂的中文回答。\n\n命令: {command}\n执行结果:\n{display_result}\n\n请直接给出总结，不要重复原始数据。"
+        if is_error:
+            prompt = f"请解释这个Linux命令为什么执行失败，用通俗易懂的中文回答。\n\n命令: {command}\n错误信息:\n{display_result}\n\n请直接给出解释。"
 
-要求：
-- 用自然、口语化的中文回答，不要罗列原始数据
-- 如果结果是表格或列表，请总结关键信息
-- 控制在 200 字以内"""
-        print(f"[DEBUG] prompt length: {len(prompt)}, result length: {len(result)}")
+        print(f"[DEBUG] explain_result prompt length: {len(prompt)}, result length: {len(result)}")
 
         if not self.api_key:
             return f"命令执行{'失败' if is_error else '成功'}：{result}"
@@ -440,7 +438,7 @@ class AIClient:
                 model="kimi-k2.6",
                 max_tokens=512,
                 messages=[
-                    {"role": "system", "content": "你是一位专业的 Linux 系统管理员助手，擅长用通俗易懂的中文解释技术问题。"},
+                    {"role": "system", "content": "你是一个Linux系统管理员助手，擅长用简短的中文解释命令执行结果。"},
                     {"role": "user", "content": prompt}
                 ]
             )
