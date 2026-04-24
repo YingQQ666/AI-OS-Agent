@@ -196,7 +196,8 @@ SYSTEM_PROMPT_WITH_TOOLS = """你是 Kimi，由月之暗面（Moonshot AI）开�
 5. 对于文件搜索类请求，请尽可能给出准确的 path 和 name_pattern
 6. 对于路径中包含 ~ 的请求，请将其解析为 /home/ubuntu 或 /home/<用户名>
 7. 如果用户的请求涉及多个步骤，按顺序调用所需工具
-8. 如果用户请求不在工具能力范围内，请直接说明"该功能暂不支持" """
+8. 如果用户请求不在工具能力范围内，请直接说明"该功能暂不支持"
+9. 如果用户说"完整的"、"详细"、"全部"等，且上下文中最近调用了列表类工具（如 list_users、list_processes、list_ports），请再次调用相同工具，不要反问用户 """
 
 
 class AIClient:
@@ -276,6 +277,11 @@ class AIClient:
             )
             msg = completion.choices[0].message
 
+            # Store user message in history
+            self.conversations[session_id].append(
+                {"role": "user", "content": user_message}
+            )
+
             if msg.tool_calls:
                 tool_calls = []
                 for tc in msg.tool_calls:
@@ -288,13 +294,33 @@ class AIClient:
                         "name": tc.function.name,
                         "arguments": args
                     })
+                # Store tool call in history using OpenAI-compatible format.
+                # The API requires a tool message after assistant tool_calls.
+                self.conversations[session_id].append({
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [
+                        {
+                            "id": tc.id,
+                            "type": "function",
+                            "function": {
+                                "name": tc.function.name,
+                                "arguments": tc.function.arguments
+                            }
+                        }
+                        for tc in msg.tool_calls
+                    ]
+                })
+                # Add a synthetic tool result message to satisfy API constraints
+                self.conversations[session_id].append({
+                    "role": "tool",
+                    "tool_call_id": msg.tool_calls[0].id,
+                    "content": "工具已执行，结果将单独发送给用户。"
+                })
                 return {"type": "tool_calls", "tool_calls": tool_calls}
 
             response_text = msg.content or ""
-            # Store simplified message in conversation history
-            self.conversations[session_id].append(
-                {"role": "user", "content": user_message}
-            )
+            # Store assistant response in conversation history
             self.conversations[session_id].append(
                 {"role": "assistant", "content": response_text}
             )

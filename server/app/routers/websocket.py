@@ -379,24 +379,33 @@ async def handle_tool_request(session_id: str, user_id: int, natural_language: s
     else:
         output = str(raw_output)
 
+    # Detect if user asked for full/detailed output
+    nl_lower = natural_language.lower()
+    wants_full = any(k in nl_lower for k in ("完整", "全部", "详细", "所有", "full", "all", "detail"))
+
     # Get AI explanation (skip for simple list queries, format directly)
     if tool_name in ("list_users", "list_processes", "list_ports") and success:
         if tool_name == "list_users":
             user_list = result.get("users", [])
             count = result.get("total", len(user_list))
-            explanation = f"系统共有 {count} 个用户账号，包括：{', '.join(user_list[:15])}"
-            if len(user_list) > 15:
-                explanation += f" 等（共 {count} 个）"
+            if wants_full:
+                explanation = f"系统共有 {count} 个用户账号：{', '.join(user_list)}"
+            else:
+                explanation = f"系统共有 {count} 个用户账号，包括：{', '.join(user_list[:15])}"
+                if len(user_list) > 15:
+                    explanation += f" 等（共 {count} 个）"
         elif tool_name == "list_processes":
             proc_list = result.get("processes", [])
             count = result.get("total", len(proc_list))
-            explanation = f"当前运行 {count} 个进程，主要包括："
-            for p in proc_list[:10]:
+            limit = count if wants_full else 10
+            explanation = f"当前运行 {count} 个进程："
+            for p in proc_list[:limit]:
                 explanation += f"\n- {p.get('USER', '?')} / PID {p.get('PID', '?')}: {p.get('CMD', '?')[:50]}"
         elif tool_name == "list_ports":
             port_list = result.get("ports", [])
+            limit = len(port_list) if wants_full else 10
             explanation = f"检测到 {len(port_list)} 个网络连接："
-            for p in port_list[:10]:
+            for p in port_list[:limit]:
                 explanation += f"\n- {p.get('COMMAND', '?')} (PID {p.get('PID', '?')}) 占用 {p.get('NAME', '?')}"
     else:
         explanation = await ai_client.explain_result(
