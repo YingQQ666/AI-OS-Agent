@@ -418,13 +418,20 @@ class AIClient:
         result: str,
         is_error: bool = False
     ) -> str:
-        prompt = f"""解释以下 Linux 命令的执行结果：
+        prompt = f"""你是一位专业的 Linux 系统管理员助手。请根据以下命令执行结果，用通俗易懂的中文向用户解释：
+
+1. 这个命令做了什么
+2. 结果意味着什么
+3. 如果有需要注意的地方，请提醒用户
 
 命令: {command}
 结果: {result}
-错误: {"是" if is_error else "否"}
+是否出错: {"是" if is_error else "否"}
 
-请用中文简洁地解释命令执行结果。"""
+要求：
+- 用自然、口语化的中文回答，不要罗列原始数据
+- 如果结果是表格或列表，请总结关键信息
+- 控制在 200 字以内"""
 
         if not self.api_key:
             return f"命令执行{'失败' if is_error else '成功'}：{result}"
@@ -435,7 +442,7 @@ class AIClient:
                 model="kimi-k2.6",
                 max_tokens=512,
                 messages=[
-                    {"role": "system", "content": "You are a Linux admin. Explain command results in Chinese."},
+                    {"role": "system", "content": "你是一位专业的 Linux 系统管理员助手，擅长用通俗易懂的中文解释技术问题。"},
                     {"role": "user", "content": prompt}
                 ]
             )
@@ -443,7 +450,9 @@ class AIClient:
             if content and content.strip():
                 return content.strip()
             return f"命令执行{'失败' if is_error else '成功'}，结果如下：\n{result}"
-        except Exception:
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
             return f"命令执行{'失败' if is_error else '成功'}：{result}"
 
     def add_exchange(self, session_id: str, user_message: str, assistant_message: str) -> None:
