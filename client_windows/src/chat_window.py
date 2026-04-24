@@ -389,7 +389,7 @@ class ChatWindow:
         )
         name_label.pack(anchor='w')
 
-        # Message text
+        # Message text with right-click copy menu
         text_label = tk.Label(
             bubble_frame,
             text=text,
@@ -400,6 +400,7 @@ class ChatWindow:
             justify=tk.LEFT
         )
         text_label.pack(anchor='w', pady=(2, 0))
+        self._add_copy_menu(text_label, text)
 
         # Images
         if images and PIL_AVAILABLE:
@@ -463,6 +464,24 @@ class ChatWindow:
             end_idx = f"1.{match.end()}"
             text_widget.tag_config("link", foreground="#4A90E2", underline=True)
             text_widget.tag_add("link", start_idx, end_idx)
+
+    def _add_copy_menu(self, widget, text):
+        """Add right-click context menu to copy text."""
+        menu = tk.Menu(widget, tearoff=0)
+        menu.add_command(label='复制', command=lambda: self._copy_text(text))
+        menu.add_command(label='复制全部', command=lambda: self._copy_text(text))
+
+        def show_menu(event):
+            menu.post(event.x_root, event.y_root)
+
+        widget.bind('<Button-3>', show_menu)  # Right-click on Windows/Linux
+        widget.bind('<Control-Button-1>', show_menu)  # macOS right-click
+
+    def _copy_text(self, text):
+        """Copy text to clipboard."""
+        if self.root:
+            self.root.clipboard_clear()
+            self.root.clipboard_append(text)
 
     def _on_voice_button(self):
         """Placeholder for voice input functionality."""
