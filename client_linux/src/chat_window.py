@@ -82,8 +82,17 @@ class ChatWindow:
             for child in self.root.winfo_children():
                 child.destroy()
         else:
-            self.root = tk.Toplevel()
+            # Use tk.Tk as the main window to avoid stray empty root window
+            # when the login window (another Tk) has been destroyed.
+            self.root = tk.Tk()
             self.root.deiconify()
+            # Withdraw any stray default root that may have been created
+            try:
+                import tkinter as _tk
+                if _tk._default_root and _tk._default_root != self.root and _tk._default_root.winfo_exists():
+                    _tk._default_root.withdraw()
+            except Exception:
+                pass
 
         self.root.title('Hackathon Agent')
         self.root.geometry('600x700')
