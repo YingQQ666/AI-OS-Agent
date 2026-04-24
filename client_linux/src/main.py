@@ -158,7 +158,9 @@ class HackathonAgentApp:
                 return
 
             if result.get('success'):
-                response = result.get('message', result.get('data', '执行成功'))
+                explanation = result.get('message', '执行成功')
+                output = result.get('data', '')
+                response = f'{explanation}\n\n--- 原始输出 ---\n{output}' if output else explanation
             else:
                 response = result.get('message', '执行失败')
             self.chat_window.add_message('Agent', response, is_user=False)
