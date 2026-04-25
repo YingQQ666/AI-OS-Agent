@@ -47,6 +47,7 @@ class HackathonAgentApp:
 
         def _login_thread():
             self._log('thread started')
+            err_msg = None
             try:
                 http = HTTPClient(server_url, username, password)
                 self._log('HTTPClient created')
@@ -55,12 +56,22 @@ class HackathonAgentApp:
                 # Schedule UI setup back on the tkinter main thread.
                 if self.login_window and self.login_window.root:
                     self.login_window.root.after(0, lambda: self._setup_ui_after_login(server_url, username, http))
+                return
             except Exception as e:
                 import traceback
                 self._log(f'EXCEPTION in thread: {e}')
                 self._log(traceback.format_exc())
-                if self.login_window and self.login_window.root:
-                    self.login_window.root.after(0, lambda msg=str(e): self._show_login_error(msg))
+                err_msg = str(e)
+                # Provide user-friendly error messages
+                if 'ConnectError' in err_msg or 'connect' in err_msg.lower():
+                    err_msg = f'无法连接到服务器 {server_url}\n请检查服务器地址是否正确，以及服务器是否已启动。'
+                elif '401' in err_msg or '403' in err_msg:
+                    err_msg = '用户名或密码错误'
+                elif 'timeout' in err_msg.lower():
+                    err_msg = '连接服务器超时，请检查网络或服务器状态'
+            # Always re-enable the login button on error
+            if err_msg and self.login_window and self.login_window.root:
+                self.login_window.root.after(0, lambda msg=err_msg: self._show_login_error(msg))
 
         self._log('starting thread')
         threading.Thread(target=_login_thread, daemon=True).start()
@@ -137,14 +148,14 @@ class HackathonAgentApp:
     def _show_login_error(self, err_msg: str):
         """Show login error."""
         self._log(f'_show_login_error: {err_msg}')
-        messagebox.showerror('登录失败', err_msg)
+        if self.login_window:
+            self.login_window.show_error(err_msg)
+        else:
+            messagebox.showerror('登录失败', err_msg)
 
     def handle_send(self, message: str, images: list = None):
-        """Handle message send with optional images."""
-        # Immediately show user message in UI
-        display_text = message if message else '[图片]'
-        self.chat_window.add_message('你', display_text, is_user=True)
-
+        """Handle message send with optional images.
+        User message is already displayed by chat_window.send_message()."""
         if self.ws_client and self.ws_client.connected:
             asyncio.run_coroutine_threadsafe(self.ws_client.send(message, images), self.loop)
             return
@@ -207,6 +218,25 @@ class HackathonAgentApp:
             self.chat_window.show_typing()
             return
 
+        if msg_type == 'thinking':
+            # Intent understanding visualization for demo/recording
+            step = message.get('step', '')
+            if step == 'intent_analysis':
+                self.chat_window.add_thinking_log('🔍 意图分析', message.get('content', ''))
+            elif step == 'intent_result':
+                intent = message.get('intent', '')
+                tool = message.get('selected_tool', '')
+                params = message.get('parameters', {})
+                params_str = ', '.join(f'{k}={v}' for k, v in params.items())
+                self.chat_window.add_thinking_log('🎯 意图识别', f'意图: {intent}\n工具: {tool}({params_str})')
+            elif step == 'tool_selection':
+                tool = message.get('selected_tool', '')
+                reasoning = message.get('reasoning', '')
+                params = message.get('parameters', {})
+                params_str = ', '.join(f'{k}={v}' for k, v in params.items())
+                self.chat_window.add_thinking_log('⚙️ 工具选择', f'{reasoning}\n参数: {params_str}')
+            return
+
         if msg_type == 'command_confirmation':
             self.chat_window.hide_typing()
             command = message.get('command', '')
@@ -220,12 +250,11 @@ class HackathonAgentApp:
             return
 
         if msg_type == 'stream':
-            # Streaming text chunk
-            chunk = message.get('content', '')
+            token = message.get('token', '')
             if not hasattr(self, '_stream_buffer'):
                 self._stream_buffer = ''
-            self._stream_buffer += chunk
-            # Update the last agent message or create one
+                self.chat_window.add_message('Agent', '', is_user=False)
+            self._stream_buffer += token
             self.chat_window.update_last_message(self._stream_buffer)
             return
 
@@ -239,11 +268,29 @@ class HackathonAgentApp:
             self.chat_window.hide_typing()
             explanation = message.get('explanation', '命令执行完成')
             output = message.get('output', '')
-            text = f'{explanation}\n\n--- 原始输出 ---\n{output}' if output else explanation
-            self.chat_window.add_message('Agent', text, is_user=False)
+            # De-command-line: show explanation only by default, with optional raw output toggle
+            self.chat_window.add_message('Agent', explanation, is_user=False, raw_output=output if output else None)
+            # Log to operation panel for demo visibility
+            self.chat_window.add_operation_log(
+                command=message.get('command', ''),
+                output=output,
+                risk_level=message.get('risk_level', 'low'),
+                duration_ms=message.get('duration_ms', 0)
+            )
             return
 
-        if msg_type in ('command_blocked', 'command_cancelled', 'error', 'system', 'ai_response'):
+        if msg_type == 'command_blocked':
+            self.chat_window.hide_typing()
+            content = message.get('content', '')
+            self.chat_window.add_message('Agent', content, is_user=False)
+            self.chat_window.add_operation_log(
+                command=message.get('command', ''),
+                risk_level=message.get('risk_level', 'critical'),
+                error='BLOCKED'
+            )
+            return
+
+        if msg_type in ('command_cancelled', 'error', 'system', 'ai_response'):
             self.chat_window.hide_typing()
             content = message.get('content', '')
             self.chat_window.add_message('Agent', content, is_user=False)

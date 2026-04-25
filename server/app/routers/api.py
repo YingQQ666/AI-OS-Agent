@@ -285,13 +285,13 @@ async def execute_command(
         if m:
             forced_tool_call = {"name": "delete_user", "arguments": {"username": m.group(1)}}
 
+    # Use a stable session per user so multi-turn HTTP requests share context
+    http_session = f"http_{current_user.id}_session"
+
     if forced_tool_call:
         ai_result = {"type": "tool_calls", "tool_calls": [forced_tool_call]}
     else:
         # AI-first: use tool-calling to interpret the natural language instruction
-        # Use a one-shot session id so each HTTP request is isolated and history
-        # from previous requests does not pollute the current intent.
-        http_session = f"http_{current_user.id}_{uuid.uuid4().hex[:8]}"
         ai_result = await ai_client.process_with_tools(
             session_id=http_session,
             user_message=nl_command
@@ -409,6 +409,21 @@ async def execute_command(
                 explanation = f"检测到 {len(port_list)} 个网络连接："
                 for p in port_list[:10]:
                     explanation += f"\n- {p.get('COMMAND', '?')} (PID {p.get('PID', '?')}) 占用 {p.get('NAME', '?')}"
+        elif tool_name == "get_disk_usage" and success:
+            disk_data = result.get("data", {})
+            if isinstance(disk_data, list) and disk_data:
+                disk_data = disk_data[0]
+            if isinstance(disk_data, dict):
+                total = disk_data.get("容量", disk_data.get("total", "未知"))
+                used = disk_data.get("已用", disk_data.get("used", "未知"))
+                free = disk_data.get("可用", disk_data.get("free", "未知"))
+                percent = disk_data.get("已用百分比", disk_data.get("percent", "未知"))
+                mount = disk_data.get("挂载点", disk_data.get("mount", "/"))
+                explanation = f"磁盘使用情况（{mount}）：总容量 {total}，已用 {used}（{percent}），剩余 {free}。"
+            else:
+                explanation = f"磁盘使用情况：{str(disk_data)[:200]}"
+        elif tool_name == "get_system_info" and success:
+            explanation = f"系统信息：\n{result.get('data', result.get('raw', '无数据'))}"
         else:
             explanation = await ai_client.explain_result(
                 command_display,
@@ -416,6 +431,8 @@ async def execute_command(
                 is_error=not success,
                 session_id=http_session
             )
+            if not explanation:
+                explanation = f"命令执行{'失败' if not success else '成功'}，结果如下：\n{output}" if output else "命令已执行，但未返回详细结果。"
 
         await _log_risk_if_needed(
             db,

@@ -276,7 +276,43 @@ class TaskOrchestrator:
 
         steps = []
 
-        if "磁盘" in task_lower or "硬盘" in task_lower:
+        # Compound task: create user + set password + add to sudo
+        if ("创建" in task_lower or "添加" in task_lower or "新增" in task_lower) and "用户" in task_lower:
+            match = re.search(r'(?:创建|添加|新增)\s*用户\s*(\w+)', task_lower)
+            username = match.group(1) if match else "newuser"
+            steps.append({
+                "description": f"创建用户 {username}",
+                "command": f"useradd {username}"
+            })
+            # Check if password setup is requested
+            if "密码" in task_lower or "passwd" in task_lower:
+                # Extract password if specified
+                pwd_match = re.search(r'密码[:：]?\s*(\S+)', task_lower)
+                password = pwd_match.group(1) if pwd_match else "changeme"
+                steps.append({
+                    "description": f"设置用户 {username} 的密码",
+                    "command": f"echo '{username}:{password}' | chpasswd"
+                })
+            # Check if sudo group is requested
+            if "sudo" in task_lower or "管理员" in task_lower or "权限" in task_lower:
+                steps.append({
+                    "description": f"将用户 {username} 添加到 sudo 组",
+                    "command": f"usermod -aG sudo {username}"
+                })
+        elif "删除" in task_lower and "用户" in task_lower:
+            match = re.search(r'(?:删除)\s*用户\s*(\w+)', task_lower)
+            username = match.group(1) if match else "olduser"
+            steps.append({
+                "description": f"删除用户 {username}",
+                "command": f"userdel {username}"
+            })
+        elif "用户" in task_lower or "user" in task_lower:
+            steps.append({
+                "description": "查看用户列表",
+                "command": "cut -d: -f1 /etc/passwd"
+            })
+
+        if "磁盘" in task_lower or "硬盘" in task_lower or "存储" in task_lower:
             steps.append({
                 "description": "查看磁盘使用情况",
                 "command": "df -h"
@@ -294,27 +330,11 @@ class TaskOrchestrator:
                 "command": "lsof -i"
             })
 
-        if "用户" in task_lower or "user" in task_lower:
-            if "创建" in task_lower or "add" in task_lower:
-                # Extract username from task
-                match = re.search(r'(?:创建|添加)\s*(\w+)\s*用户', task_lower)
-                username = match.group(1) if match else "newuser"
-                steps.append({
-                    "description": f"创建用户 {username}",
-                    "command": f"useradd {username}"
-                })
-            elif "删除" in task_lower or "del" in task_lower:
-                match = re.search(r'(?:删除)\s*(\w+)\s*用户', task_lower)
-                username = match.group(1) if match else "olduser"
-                steps.append({
-                    "description": f"删除用户 {username}",
-                    "command": f"userdel {username}"
-                })
-            else:
-                steps.append({
-                    "description": "查看用户列表",
-                    "command": "cut -d: -f1 /etc/passwd"
-                })
+        if "内存" in task_lower or "memory" in task_lower:
+            steps.append({
+                "description": "查看内存使用情况",
+                "command": "free -h"
+            })
 
         if "文件" in task_lower or "file" in task_lower:
             if "搜索" in task_lower or "search" in task_lower or "找" in task_lower:
@@ -323,6 +343,22 @@ class TaskOrchestrator:
                 steps.append({
                     "description": f"搜索文件 {pattern}",
                     "command": f"find /home -maxdepth 5 -name '{pattern}' -type f"
+                })
+
+        # Web server setup compound task
+        if any(k in task_lower for k in ("搭建", "部署", "安装", "web服务器", "nginx", "apache")):
+            if "nginx" in task_lower or "web" in task_lower:
+                steps.append({
+                    "description": "更新包列表",
+                    "command": "apt-get update"
+                })
+                steps.append({
+                    "description": "安装 nginx",
+                    "command": "apt-get install -y nginx"
+                })
+                steps.append({
+                    "description": "启动 nginx 服务",
+                    "command": "service nginx start"
                 })
 
         if not steps:

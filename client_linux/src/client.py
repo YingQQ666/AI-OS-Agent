@@ -15,7 +15,7 @@ class HTTPClient:
         self.username = username
         self.password = password
         self.access_token = None
-        self.client = httpx.Client(timeout=60, trust_env=False)
+        self.client = httpx.Client(timeout=15, trust_env=False)
 
     def login(self) -> dict:
         """Login and get access token."""

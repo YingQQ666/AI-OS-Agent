@@ -165,10 +165,51 @@ class SafetyMonitor:
             risk_level = cls._adjust_risk_by_env(risk_level, tool_name)
             return risk_level, f"文件搜索: {path}", False
 
-        if tool_name in ("get_disk_usage", "list_processes", "list_ports", "list_users"):
+        if tool_name in ("get_disk_usage", "list_processes", "list_ports", "list_users", "get_system_info", "get_memory_usage", "list_services"):
             risk_level = "low"
             risk_level = cls._adjust_risk_by_env(risk_level, tool_name)
             return risk_level, f"查询类操作: {tool_name}", False
+
+        if tool_name == "manage_service":
+            action = params.get("action", "")
+            service_name = params.get("service_name", "")
+            if action in ("stop", "restart"):
+                risk_level = "medium"
+            else:
+                risk_level = "low"
+            risk_level = cls._adjust_risk_by_env(risk_level, tool_name)
+            return risk_level, f"服务管理: {action} {service_name}", True
+
+        if tool_name == "network_diagnostics":
+            risk_level = "low"
+            risk_level = cls._adjust_risk_by_env(risk_level, tool_name)
+            return risk_level, f"网络诊断: {tool_name}", False
+
+        if tool_name == "package_manager":
+            action = params.get("action", "")
+            if action in ("install", "remove"):
+                risk_level = "medium"
+            else:
+                risk_level = "low"
+            risk_level = cls._adjust_risk_by_env(risk_level, tool_name)
+            return risk_level, f"包管理: {action}", True
+
+        if tool_name == "view_logs":
+            risk_level = "low"
+            risk_level = cls._adjust_risk_by_env(risk_level, tool_name)
+            return risk_level, f"查看日志: {params.get('log_path', '')}", False
+
+        if tool_name == "delete_file":
+            path = params.get("path", "")
+            # Critical: system paths
+            critical_paths = ("/etc", "/boot", "/dev", "/proc", "/sys", "/root", "/bin", "/sbin", "/lib", "/lib64", "/usr")
+            real_path = os.path.realpath(path) if path else ""
+            if any(real_path.startswith(p + "/") or real_path == p for p in critical_paths):
+                return "critical", f"尝试删除系统关键路径: {path}", False
+            # High: any delete operation
+            risk_level = "high"
+            risk_level = cls._adjust_risk_by_env(risk_level, tool_name)
+            return risk_level, f"删除文件/目录: {path}", True
 
         risk_level = "medium"
         risk_level = cls._adjust_risk_by_env(risk_level, tool_name)

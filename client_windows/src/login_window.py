@@ -120,7 +120,7 @@ class LoginWindow:
         self.password_entry.pack(fill=tk.X, pady=(5, 25), ipady=5)
 
         # Login button
-        login_btn = tk.Button(
+        self._login_btn = tk.Button(
             form,
             text='登 录',
             command=self.login,
@@ -130,7 +130,7 @@ class LoginWindow:
             relief=tk.FLAT,
             cursor='hand2'
         )
-        login_btn.pack(fill=tk.X, pady=10, ipady=5)
+        self._login_btn.pack(fill=tk.X, pady=10, ipady=5)
 
         # Auto-fill from env
         import os
@@ -161,5 +161,43 @@ class LoginWindow:
             messagebox.showerror('错误', '请填写所有字段')
             return
 
+        # Show loading indicator and disable button
+        self._set_loading(True)
+
         if self.on_login:
             self.on_login(server_url, username, password)
+
+    def _set_loading(self, loading: bool):
+        """Toggle loading state of the login button."""
+        if not self.root:
+            return
+        # Store reference to login button for reliable access
+        if not hasattr(self, '_login_btn') or not self._login_btn.winfo_exists():
+            # Fallback: search recursively
+            self._login_btn = self._find_login_button(self.root)
+        if self._login_btn and self._login_btn.winfo_exists():
+            if loading:
+                self._login_btn.config(text='登录中...', state='disabled')
+            else:
+                self._login_btn.config(text='登 录', state='normal')
+
+    def _find_login_button(self, widget):
+        """Recursively find the login button."""
+        for child in widget.winfo_children():
+            if isinstance(child, tk.Button) and '登录' in child.cget('text'):
+                return child
+            result = self._find_login_button(child)
+            if result:
+                return result
+        return None
+
+    def show_error(self, msg: str):
+        """Show error and re-enable login button."""
+        self._set_loading(False)
+        messagebox.showerror('登录失败', msg)
+
+    def destroy(self):
+        """Destroy login window."""
+        if self.root:
+            self.root.destroy()
+            self.root = None

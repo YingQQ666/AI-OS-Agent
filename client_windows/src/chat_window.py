@@ -196,7 +196,153 @@ class ChatWindow:
         )
         self.status_label.pack(fill=tk.X, padx=10, pady=(0, 5))
 
+        # Operation log panel (for demo visibility)
+        self._create_operation_log_panel()
+
         self.add_message('Agent', '你好！我是 Hackathon Agent。有什么可以帮助你的吗？', is_user=False)
+
+    def _create_operation_log_panel(self):
+        """Create a collapsible operation log panel at the bottom for demo visibility."""
+        self.log_panel_visible = False
+
+        # Toggle button
+        self.log_toggle_btn = tk.Label(
+            self.root,
+            text='▶ 显示操作日志',
+            font=('Microsoft YaHei', 9),
+            fg=self.colors["button_bg"],
+            bg=self.colors["bg"],
+            cursor='hand2'
+        )
+        self.log_toggle_btn.pack(fill=tk.X, padx=10, pady=(0, 2))
+        self.log_toggle_btn.bind('<Button-1>', lambda e: self._toggle_log_panel())
+
+        # Log container
+        self.log_container = tk.Frame(self.root, bg=self.colors["bg"])
+        # Initially hidden
+
+        # Log text area with scrollbar
+        log_bg = '#1E1E1E' if self.theme == 'dark' else '#F5F5F5'
+        log_fg = '#D4D4D4' if self.theme == 'dark' else '#333333'
+
+        self.log_text = tk.Text(
+            self.log_container,
+            height=8,
+            font=('Consolas', 10),
+            bg=log_bg,
+            fg=log_fg,
+            wrap=tk.WORD,
+            state=tk.DISABLED
+        )
+        log_scrollbar = tk.Scrollbar(self.log_container, command=self.log_text.yview)
+        self.log_text.configure(yscrollcommand=log_scrollbar.set)
+
+        self.log_text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(5, 0), pady=5)
+        log_scrollbar.pack(side=tk.RIGHT, fill=tk.Y, padx=(0, 5), pady=5)
+
+        # Tag configurations for colored log levels
+        self.log_text.tag_config('timestamp', foreground='#808080')
+        self.log_text.tag_config('command', foreground='#4EC9B0')
+        self.log_text.tag_config('output', foreground='#CE9178')
+        self.log_text.tag_config('risk_low', foreground='#4CAF50')
+        self.log_text.tag_config('risk_medium', foreground='#FF9800')
+        self.log_text.tag_config('risk_high', foreground='#F44336')
+        self.log_text.tag_config('risk_critical', foreground='#9C27B0')
+        self.log_text.tag_config('error', foreground='#F44336')
+        self.log_text.tag_config('separator', foreground='#808080')
+
+    def _toggle_log_panel(self):
+        """Toggle the operation log panel visibility."""
+        if not hasattr(self, '_log_panel_user_hidden'):
+            self._log_panel_user_hidden = False
+        if self.log_panel_visible:
+            self.log_container.pack_forget()
+            self.log_toggle_btn.config(text='▶ 显示操作日志')
+            self.log_panel_visible = False
+            self._log_panel_user_hidden = True
+        else:
+            self.log_container.pack(fill=tk.X, padx=10, pady=(0, 5), before=self.log_toggle_btn)
+            self.log_toggle_btn.config(text='▼ 隐藏操作日志')
+            self.log_panel_visible = True
+            self._log_panel_user_hidden = False
+
+    def add_operation_log(self, command='', output='', risk_level='low', duration_ms=0, error=''):
+        """Add an entry to the operation log panel.
+        This makes the agent's actions visible for demo/recording purposes.
+        """
+        if not hasattr(self, 'log_text') or not self.log_text:
+            return
+
+        import time
+        timestamp = time.strftime('%H:%M:%S')
+
+        self.log_text.configure(state=tk.NORMAL)
+
+        # Timestamp
+        self.log_text.insert(tk.END, f'[{timestamp}] ', 'timestamp')
+
+        # Risk level badge
+        risk_tag = f'risk_{risk_level}'
+        self.log_text.insert(tk.END, f'[{risk_level.upper()}] ', risk_tag)
+
+        # Command
+        if command:
+            self.log_text.insert(tk.END, f'{command}\n', 'command')
+
+        # Duration
+        if duration_ms > 0:
+            self.log_text.insert(tk.END, f'  耗时: {duration_ms:.0f}ms  ', 'timestamp')
+
+        # Output
+        if output:
+            # Truncate very long output
+            display_output = output[:500] + '...' if len(output) > 500 else output
+            self.log_text.insert(tk.END, f'\n  输出: {display_output}\n', 'output')
+
+        # Error
+        if error:
+            self.log_text.insert(tk.END, f'  错误: {error}\n', 'error')
+
+        self.log_text.insert(tk.END, '─' * 60 + '\n', 'separator')
+        self.log_text.configure(state=tk.DISABLED)
+        self.log_text.see(tk.END)
+
+        # Auto-show log panel on first operation only if user hasn't manually hidden it
+        if not hasattr(self, '_log_panel_user_hidden'):
+            self._log_panel_user_hidden = False
+        if not self.log_panel_visible and command and not self._log_panel_user_hidden:
+            self._toggle_log_panel()
+
+    def add_thinking_log(self, step_title, content):
+        """Add an intent understanding step to the operation log panel.
+        This visualizes how the agent parses natural language into tool calls.
+        """
+        if not hasattr(self, 'log_text') or not self.log_text:
+            return
+
+        import time
+        timestamp = time.strftime('%H:%M:%S')
+
+        self.log_text.configure(state=tk.NORMAL)
+
+        # Step header with emoji
+        self.log_text.insert(tk.END, f'[{timestamp}] ', 'timestamp')
+        self.log_text.insert(tk.END, f'{step_title}\n', 'command')
+
+        # Content
+        if content:
+            for line in content.split('\n'):
+                self.log_text.insert(tk.END, f'  {line}\n', 'output')
+
+        self.log_text.insert(tk.END, '─' * 60 + '\n', 'separator')
+        self.log_text.configure(state=tk.DISABLED)
+        self.log_text.see(tk.END)
+
+        # Auto-show log panel on first thinking step only if user hasn't manually hidden it
+        if not hasattr(self, '_log_panel_user_hidden'):
+            self._log_panel_user_hidden = False
+        if not self.log_panel_visible and not self._log_panel_user_hidden:
+            self._toggle_log_panel()
 
     def _toggle_theme(self):
         """Toggle between light and dark themes."""
@@ -346,8 +492,10 @@ class ChatWindow:
         if self.on_send:
             self.on_send(msg, images)
 
-    def add_message(self, sender, text, is_user=True, images=None):
-        """Add a bubble message to chat area."""
+    def add_message(self, sender, text, is_user=True, images=None, raw_output=None):
+        """Add a bubble message to chat area.
+        If raw_output is provided, show a toggle to reveal it (de-command-line experience).
+        """
         msg_frame = tk.Frame(self.chat_frame, bg=self.colors["chat_bg"])
         msg_frame.pack(fill=tk.X, padx=10, pady=5)
 
@@ -401,6 +549,57 @@ class ChatWindow:
                 estimated_height += len(line) // 50
         text_widget.config(height=estimated_height)
         text_widget.pack(anchor='w', pady=(2, 0), fill=tk.X)
+
+        # Raw output toggle (de-command-line feature)
+        if raw_output and not is_user:
+            raw_container = tk.Frame(bubble_frame, bg=bubble_color)
+            raw_container.pack(anchor='w', fill=tk.X, pady=(5, 0))
+
+            raw_text = tk.Text(
+                raw_container,
+                font=('Consolas', 9),
+                bg=self.colors["chat_bg"] if self.theme == 'light' else '#1E1E1E',
+                fg=text_color,
+                wrap=tk.WORD,
+                height=1,
+                width=50,
+                padx=5,
+                pady=5,
+                relief=tk.FLAT,
+                highlightthickness=0
+            )
+            raw_text.insert(tk.END, raw_output)
+            raw_text.config(state=tk.DISABLED)
+            raw_lines = raw_output.split('\n')
+            raw_height = min(max(len(raw_lines), 1), 15)
+            for line in raw_lines:
+                if len(line) > 50:
+                    raw_height += len(line) // 50
+            raw_text.config(height=raw_height)
+
+            def _toggle_raw():
+                if raw_text.winfo_viewable():
+                    raw_text.pack_forget()
+                    toggle_btn.config(text='显示原始输出')
+                else:
+                    raw_text.pack(fill=tk.X, expand=True)
+                    toggle_btn.config(text='隐藏原始输出')
+                    self.chat_canvas.update_idletasks()
+                    self.chat_canvas.yview_moveto(1.0)
+
+            toggle_btn = tk.Label(
+                raw_container,
+                text='显示原始输出',
+                font=('Microsoft YaHei', 9),
+                bg=bubble_color,
+                fg='#4A90E2',
+                cursor='hand2'
+            )
+            toggle_btn.pack(anchor='w')
+            toggle_btn.bind('<Button-1>', lambda e: _toggle_raw())
+            # Initially hidden
+            raw_text.pack(fill=tk.X, expand=True)
+            raw_text.pack_forget()
 
         # Save reference to last AI message widget for streaming
         if not is_user:
